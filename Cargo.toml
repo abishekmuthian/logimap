@@ -42,3 +42,7 @@ workspace = true
 [profile.daemon]
 inherits = "release"
 strip = "symbols"
+
+# GPUI 0.2 requires stacksafe 0.1. Drop this patch once its macro uses syn diagnostics.
+[patch.crates-io]
+stacksafe-macro = { path = "vendor/stacksafe-macro" }

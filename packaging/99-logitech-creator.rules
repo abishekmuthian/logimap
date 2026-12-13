@@ -1,3 +1,5 @@
 # Limit device access to the dedicated Logimap group.
-SUBSYSTEM=="hidraw", KERNEL=="hidraw*", ATTRS{idVendor}=="046d", ATTRS{idProduct}=="c354", GROUP="logimap", MODE="0660"
-SUBSYSTEM=="input", KERNEL=="event*", ATTRS{id/vendor}=="046d", ATTRS{id/product}=="bc00", GROUP="logimap", MODE="0660"
+# Final assignments prevent later legacy 99-logitech.rules from restoring 0666.
+SUBSYSTEM=="hidraw", KERNEL=="hidraw*", ATTRS{idVendor}=="046d", ATTRS{idProduct}=="bc00", GROUP:="logimap", MODE:="0660"
+SUBSYSTEM=="hidraw", KERNEL=="hidraw*", ATTRS{idVendor}=="046d", ATTRS{idProduct}=="c354", GROUP:="logimap", MODE:="0660"
+SUBSYSTEM=="input", KERNEL=="event*", ATTRS{id/vendor}=="046d", ATTRS{id/product}=="bc00", GROUP:="logimap", MODE:="0660"

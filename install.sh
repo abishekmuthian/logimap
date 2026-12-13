@@ -46,7 +46,17 @@ fi
 sudo install -m644 packaging/99-logimap-uinput.rules packaging/99-logitech-creator.rules /etc/udev/rules.d/
 sudo udevadm control --reload
 sudo modprobe uinput
-sudo udevadm trigger --subsystem-match=hidraw --action=change
+for device in /sys/class/hidraw/hidraw*; do
+  [[ -r "$device/device/uevent" ]] || continue
+  grep -Eq '^HID_ID=0003:0000046D:0000(C354|BC00)$' "$device/device/uevent" || continue
+  sudo udevadm trigger --action=change --settle "$device"
+  node="/dev/${device##*/}"
+  [[ -c "$node" ]] || continue
+  if [[ $(stat -c '%G:%a' "$node") != logimap:660 ]]; then
+    echo "Unexpected access on $node. Expected group logimap and mode 0660. Check conflicting udev rules." >&2
+    exit 1
+  fi
+done
 sudo udevadm trigger --name-match=uinput || true
 install -Dm644 packaging/logimap.service "$unit"
 install -Dm644 packaging/logimap.desktop "$desktop"
