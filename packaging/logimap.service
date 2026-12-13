@@ -6,9 +6,11 @@ PartOf=graphical-session.target
 
 [Service]
 Type=simple
-ExecStart=%h/.local/bin/logimap run
+ExecStart=%h/.local/libexec/logimap-daemon run
 Restart=on-failure
 RestartSec=2
+NoNewPrivileges=yes
+UMask=0077
 
 [Install]
 WantedBy=graphical-session.target

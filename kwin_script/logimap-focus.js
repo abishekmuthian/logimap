@@ -9,7 +9,7 @@
 //   interface: org.logimap.Focus1
 //   method:    Notify(ss s s i) -> resourceClass, resourceName, caption, pid
 //
-// The Python daemon owns that service name; if the daemon is not running,
+// The daemon owns that service name; if the daemon is not running,
 // the callInDBus() call is a no-op.
 
 function emit(window) {
@@ -18,7 +18,6 @@ function emit(window) {
     var rn = (window.resourceName || "").toString();
     var cap = (window.caption || "").toString();
     var pid = window.pid || 0;
-    print("logimap-focus: emit " + rc + " | " + cap);
     try {
         callDBus(
             "org.logimap.Focus1",

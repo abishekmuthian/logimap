@@ -1,12 +1,12 @@
 # logimap
 
-![logimap Version 0.2.5](https://badgen.net/static/Version/0.2.5/cyan)
+![logimap Version 0.3.0](https://badgen.net/static/Version/0.3.0/cyan)
 
 **Per-application profile manager for the Logitech MX Creative Keypad on Linux.**
 
 Switch what the keypad's 9 LCD keys display and which keyboard shortcuts
 or mouse-button macros they fire, automatically, based on the application
-currently focused on your desktop. Author profiles in a small Tk editor;
+currently focused on your desktop. Author profiles in a native GPUI editor;
 a background daemon handles the rest.
 
 https://github.com/user-attachments/assets/5b78fd41-d095-4912-a823-83a7df15d3c8
@@ -30,108 +30,71 @@ https://github.com/user-attachments/assets/5b78fd41-d095-4912-a823-83a7df15d3c8
 - **Live editing:** save to hot-reload the daemon, preview a page's labels
   on the device, and duplicate profiles with all their pages.
 
-## Status / Scope
+## Rust rewrite
 
-| Need                      | Supported                                  |
-|---------------------------|--------------------------------------------|
-| Hardware                  | Logitech MX Creative Keypad (USB `046d:c354`) |
-| OS                        | Linux (kernel ≥ 5.10 for uinput)           |
-| Desktop                   | KDE Plasma 6 on **Wayland**                |
-| Keyboard / mouse injection | Built-in `/dev/uinput` (no third-party daemon) |
+The Rust application supports KDE Plasma 6 on Wayland. It uses the MX Creative
+Keypad (046d:c354) and a KWin JavaScript focus emitter. The hardware library
+also exposes MX Dialpad events. The editor currently configures the Keypad.
 
-**Requires KDE Plasma** as KWin script is being used and the MX Dialpad aren't shipped yet; the focus-source
-abstraction in `logimap/focus/` is designed for them, contributions welcome.
+## Build and run
 
-## Quick start
+Use a recent Rust toolchain (1.95 or later), a native linker, pkg-config,
+DejaVu Sans Bold, Vulkan graphics drivers, and development packages for
+Wayland, XKB including xkbcommon-x11, XCB, Fontconfig and OpenSSL.
+Initialize only the LogiLinux submodule. Python and the SDK are unnecessary.
 
 ```bash
-git clone --recursive https://github.com/abishekmuthian/logimap
-cd logimap
-./install.sh
-logimap install-kwin   # one-time per Plasma session
-logimap gui            # author your first profile
-logimap run            # start the daemon
+git submodule update --init -- logilinux
+cargo build --release --locked
+cargo build --profile daemon --no-default-features --locked
+target/release/logimap gui
+target/release/logimap check
 ```
 
-If you're adding yourself to the `input` group for the first time you'll
-need to log out and back in once before the daemon can write `/dev/uinput`
-across reboots. `install.sh` will tell you.
+The read-only check validates the config, renders each page in memory, and
+reports device discovery. It needs an existing profile file. Run the editor
+once to create one. The device preview writes all nine images without saving.
 
-## What `install.sh` does
+## Installation and rollback
 
-It's a plain bash script, so read it before running. In order, it:
+Run `./install.sh` as your desktop user. It backs up the previous launcher,
+daemon, desktop entry, service unit and profiles under
+`~/.local/share/logimap/backups/` before replacing files. It uses sudo for
+udev rules, the uinput module and membership of the dedicated logimap group.
+Only grant access to trusted users. Members can inject input into applications.
+The installer leaves existing input group membership alone.
 
-1. Refuses to proceed unless you're on Linux + KDE Plasma 6 Wayland (pass
-   `--force` to override).
-2. Detects your distro (Fedora, Debian/Ubuntu, or Arch) and installs the
-   build deps (`cmake`, `g++`, `python3-tkinter`, `python3-pillow-tk`,
-   `pybind11`, `git`, `acl`).
-3. `git submodule update --init`, which pulls `logilinux/` and `logilinux-sdk/`
-   from the upstream `github.com/logilinux/` org.
-4. Builds the C++ core (`logilinux/`) with CMake.
-5. Symlinks the SDK's empty `logilinux-driver` stub to `../logilinux` so
-   the pybind11 build resolves headers.
-6. Creates `~/.local/share/logimap/venv` and pip-installs `pybind11`,
-   `logilinux-sdk` (editable), and `logimap` (editable) into it. The venv
-   uses `--system-site-packages` so it inherits Tk + Pillow-tk from the
-   distro.
-7. Drops two udev rules into `/etc/udev/rules.d/`:
-   - `99-logitech-creator.rules`: `MODE=0666` for HID PIDs `046d:bc00`
-     (Dialpad, reserved) and `046d:c354` (MX Creative Keypad).
-   - `99-logimap-uinput.rules`: `GROUP=input MODE=0660` for `/dev/uinput`.
-8. Adds your user to the `input` group if you're not already a member,
-   plus a temporary ACL bridge for the current boot.
-9. Drops a launcher at `~/.local/bin/logimap` and a `.desktop` entry
-   under `~/.local/share/applications/`.
-10. Drops a `systemd --user` unit at `~/.config/systemd/user/logimap.service`
-    (installed but **not** enabled; you opt in).
+Log out and back in after group changes and reconnect the console. Verify
+`id -nG`, `ls -l /dev/uinput` and `logimap check`, then run
 
-You'll be prompted for `sudo` at the udev / `usermod` steps.
+```bash
+systemctl --user enable --now logimap.service
+journalctl --user -u logimap.service -n 25
+logimap gui
+```
 
-## Authoring your first profile
+The command-line launcher lives at `~/.local/bin/logimap`. The systemd unit
+runs `~/.local/libexec/logimap-daemon run` to avoid loading graphics libraries.
+Do not run two daemons at once. The daemon loads the KWin script automatically.
+Use `logimap install-kwin` to load it manually or `logimap paint-test` to
+send test labels. The latter replaces the current LCD contents.
 
-1. `logimap gui` opens the Tk editor maximized. Key previews grow with the
-   window for readable labels. Click **Fullscreen (F11)** or press **F11**
-   to toggle fullscreen; **Esc** returns to the window.
-2. Click **Add**, pick a profile name.
-3. In the **Match** section, set `wm_class` to the focused window class
-   reported by KWin. The easy way to discover this: with `logimap run`
-   active, alt-tab to the app you care about and tail the log:
+To roll back, stop the service, restore the backed-up launcher to
+`~/.local/bin/`, the previous unit to `~/.config/systemd/user/` and the desktop
+entry to `~/.local/share/applications/`. Restore the previous daemon under
+`~/.local/libexec/` if present. Run `systemctl --user daemon-reload` and
+`systemctl --user start logimap`. Restore profiles only if necessary.
+The legacy editable Python environment and C++ sources are retained during
+hardware parity testing. Uninstall with `./uninstall.sh`.
 
-   ```bash
-   tail -F ~/.local/state/logimap/logimap.log | grep 'focus ->'
-   ```
+## Authoring profiles
 
-   You'll see lines like `wm_class='org.mozilla.firefox'`;
-   copy that string verbatim. Plasma 6 uses reverse-DNS, so it's
-   `org.mozilla.firefox`, not `firefox`.
-4. Click a key in the 3×3 grid (e.g. `GRID_0`).
-5. Type a **Title** (what the LCD will show) and assign a shortcut.
-
-    - **Capture**: click the button, press the chord (e.g. `Ctrl+T`),
-      or click a mouse button inside the Shortcut field.
-      Works for app-level shortcuts the compositor doesn't intercept.
-      Capture records one key or mouse button plus modifiers. Type
-      sequences, simultaneous non-modifier keys, and timing directly.
-    - **Type directly into the Shortcut field**: required for chords
-      KWin grabs globally before they reach the editor (e.g. `Meta+L`
-      for lock screen, `Meta+D` for show desktop). Use the canonical
-      `+`-joined form: `logo+l`, `ctrl+shift+t`, `alt+f4`. Modifier
-      names: `ctrl`, `shift`, `alt`, `logo` (also accepts `meta` /
-      `super` / `control`). The daemon synthesizes these via uinput,
-      and KWin's global-shortcut handler honors them on Plasma 6.
-    - **Multi-chord shortcuts** (tmux, screen, etc.): separate chords
-      with a comma. For example, tmux's vertical split (`Ctrl+B` then
-      `"`) is entered as `ctrl+b,"` (the `"` auto-expands to
-      `shift+'`). The daemon injects each chord with a 50 ms pause
-      between them so the receiving application can distinguish the
-      prefix from the action. Other examples:
-      - `ctrl+b,%` — tmux horizontal split
-      - `ctrl+b,o` — tmux switch pane
-      - `ctrl+b,x` — tmux close pane
-
-6. **Save**. The daemon hot-reloads the config file (mtime watcher;
-    `SIGHUP` also works).
+Enter a unique profile name, click **New** or **Duplicate**, and set the
+window class and optional title regex. Use **Record** or type a shortcut.
+Use hex colors such as `#1e1e1e`. Press Ctrl+S to save or Ctrl+PageUp and Ctrl+PageDown to navigate. Save applies changes through file monitoring.
+The daemon also reloads on SIGHUP. A reload error retains the last valid config.
+Title patterns use Rust regex syntax. Python lookaround and backreferences
+are unsupported. A standalone `+` maps to Shift+Equals on the US layout.
 
 ### Mouse buttons and game macros
 
@@ -151,7 +114,7 @@ Use commas for sequential actions and `+` for simultaneous inputs:
 
 | Shortcut | Action |
 |---|---|
-| `s,w,mouse_right` | Press and release S, then W, then right-click (the Sweep macro in the screenshot) |
+| `s,w,mouse_right` | Press and release S, then W, then right-click |
 | `s+w+mouse_right` | Hold S and W during a right-click, then release everything in reverse order |
 | `ctrl+mouse_right` | Right-click while holding Ctrl |
 | `1,mouse_left,2` | Press 1, left-click, then press 2 |
@@ -201,7 +164,7 @@ the other backends reject timed macros before sending any inputs.
    the daemon, which uses the focused application's profile and its own
    selected page.
 4. To remove a page and its bindings, select it, click **Delete page**,
-   confirm, and **Save**. At least one page is always retained.
+   confirm the deletion, then **Save**. At least one page is always retained.
 
 On the keypad, **P1 / left** selects the previous page and **P2 / right**
 selects the next. Navigation wraps at either end; a single-page profile
@@ -219,21 +182,6 @@ copies all of a profile's pages, bindings, colors, and matching rules.
    the binding. Titles and complete shortcuts, including timing, move together.
 3. Click **Save** to apply the layout to the daemon. Rearrangement affects
    only the current page.
-
-Press **Esc** or drop outside the grid to cancel a drag. Switching pages
-also cancels an active drag.
-
-### After updating Logimap
-
-Restart a running daemon to load mouse, timing, and pagination support:
-
-```bash
-systemctl --user restart logimap
-```
-
-If you run `logimap run` manually, stop it and start it again. Reopen the
-editor to load its new controls. Existing profiles remain compatible;
-config-only edits still hot-reload when saved.
 
 ## Profile JSON
 
@@ -288,89 +236,32 @@ preserved, and each page shares its profile's colors and matching rules.
 Mouse macros and timing are stored in the existing `shortcut` string.
 Rearranging keys changes their `GRID_0`–`GRID_8` assignments within that page.
 
-## Auto-start at login
-
-```bash
-systemctl --user enable --now logimap
-journalctl --user -u logimap -f         # follow the daemon's logs
-```
-
-## Architecture
-
-```
-KWin JS ──D-Bus──▶ daemon ──JPEG bytes──▶ MX Keypad
-                     ▲                          │
-                     └──── ButtonEvent ─────────┘
-                     │
-                     └──── /dev/uinput EV_KEY ──▶ focused app
-```
-
-- `logimap/focus/kwin_dbus.py` owns `org.logimap.Focus1` on the session bus.
-  `kwin_script/logimap-focus.js` subscribes to `workspace.windowActivated`
-  and pings us via `callDBus`.
-- `logimap/device.py` wraps `logilinux.MXKeypadDevice` with auto-reconnect.
-- `logimap/inject/uinput.py` opens `/dev/uinput`, registers a virtual
-  keyboard and mouse, writes `EV_KEY` events for the chord. `wtype`/`ydotool`/`xdotool`
-  are auto-probed fallbacks (rarely needed on KWin 6; see
-  [Troubleshooting](#troubleshooting)).
-- `logimap/render.py` produces a 118×118 JPEG from a title string to fill the
-  LCD region programmed by `MXKeypadDevice.set_key_image()`.
-
-## Troubleshooting
-
-Logs are in `~/.local/state/logimap/logimap.log` (rotating, 1 MB × 3
-backups). Pass `-v` for DEBUG.
-
-```bash
-tail -F ~/.local/state/logimap/logimap.log
-
-# Verify D-Bus owner is the live daemon:
-busctl --user status org.logimap.Focus1
-```
-
-| Symptom | First thing to check |
-|---|---|
-| LCDs don't change on alt-tab | `grep 'focus ->' ~/.local/state/logimap/logimap.log`; if empty, the KWin script isn't reaching the daemon. Run `logimap install-kwin`. |
-| Key press does nothing | Look for `press GRID_N has no binding in profile '…'`. The resolved profile name shows whether your `wm_class` matched. Profile must use the reverse-DNS class (e.g. `org.mozilla.firefox`). |
-| Capture button doesn't react to `Meta+L`, `Meta+D`, etc. | KWin grabs those globally before the editor sees them. Type the canonical form (e.g. `logo+l`) directly into the Shortcut field instead. |
-| Mouse, multi-key, or timed macro is rejected | Check the startup log for `using built-in uinput injector`. These macros require uinput; grant access as described below and restart the daemon after updating. |
-| Rearranged keys or added pages aren't active | Click **Save** to apply editor changes. Preview only displays labels; focus the target application and select the intended page with the keypad's left/right buttons. |
-| `No usable keystroke injector found` | Your user can't open `/dev/uinput`. Re-login after `install.sh` (the `input` group needs a fresh session) or `sudo setfacl -m u:$USER:rw /dev/uinput` for a one-shot. |
-| `wtype failed for ... exit 1` | KWin 6 hides `zwp_virtual_keyboard_v1` from non-IME clients. The probe should have skipped wtype and selected uinput; check the startup log line `using built-in uinput injector`. |
-| `MX Keypad not found` | `lsusb \| grep 046d:c354` should show the device. If `/dev/hidraw*` is `crw-rw----` instead of `crw-rw-rw-`, the udev rule didn't apply; try `sudo udevadm trigger --subsystem-match=hidraw` and replug. |
-| `RequestNameReply.IN_QUEUE` in startup log | A second daemon is fighting for the D-Bus name. `pkill -f "logimap run"` and restart. |
-| `ModuleNotFoundError: _logilinux_native` | The SDK was built against a different Python version than the one running the daemon. Re-run `./install.sh`; it picks an interpreter that matches the compiled `.so`. |
-| systemd unit fails to start | `journalctl --user -u logimap -n 50` and inspect. Most often: not in `input` group yet (re-login), or `~/.local/bin` not on the systemd user `PATH`. |
-
-## Roadmap
-
-1. Icon support.
-
 ## Development
 
+The Cargo workspace contains the application and a separate LogiLinux
+library. Application modules share the config, renderer and shortcut parser.
+The input reader, repaint worker and injector are independent. The display
+worker keeps the latest pending page and retries disconnected devices.
+First-party Rust forbids unsafe code. Linux and GPUI dependencies use safe
+public APIs and may contain unsafe internals.
+
 ```bash
-pip install -e ".[dev]"          # installs pytest (declared under [project.optional-dependencies].dev)
-PYTHONPATH=. python3 -m pytest tests/ -q
+cargo fmt --all --check
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked --workspace
+cargo audit
+cargo deny check advisories bans sources
 ```
 
-The test suite covers the shortcut parser, config round-trip, profile
-resolver, mouse macros, holds and pauses, pagination, key rearrangement,
-JPEG rendering, and uinput event routing and cleanup. Automated tests use
-fake devices and editor callbacks without a physical keypad or Wayland
-session.
-
-Contributions: open a PR against
-[github.com/abishekmuthian/logimap](https://github.com/abishekmuthian/logimap).
+Tests require dbus-daemon and permission to bind a private Unix socket.
+No hardware is needed. For hardware validation check focus changes, page
+wraparound, all nine bindings, game timing, preview and USB reconnect.
 
 ## License
 
-logimap is GPL-3.0-licensed. See [`LICENSE`](LICENSE).
+Logimap is GPL-3.0-licensed. See [LICENSE](LICENSE).
 
 ## Credits
 
-Built on top of the [LogiLinux](https://github.com/logilinux) project:
-
-- [`logilinux`](https://github.com/logilinux/logilinux): C++ core library and hardware abstraction
-- [`logilinux-sdk`](https://github.com/logilinux/logilinux-sdk): pybind11 Python bindings
-
-The core `logilinux` and `logilinux-sdk` repos are pulled in as git submodules.
+The Rust hardware library implements the protocol from
+[LogiLinux](https://github.com/logilinux/logilinux).

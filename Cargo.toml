@@ -1,0 +1,44 @@
+[workspace]
+members=["logilinux"]
+resolver="2"
+[package]
+name="logimap"
+version="0.3.0"
+edition="2024"
+[features]
+default=["gui"]
+gui=["dep:gpui","dep:gpui-component"]
+[dependencies]
+logilinux={path="logilinux"}
+gpui={version="=0.2.2",optional=true}
+gpui-component={version="0.5",optional=true}
+# zed-async-tar depends on xattr 0.2, which uses the legacy ENOATTR constant.
+libc="=0.2.183"
+signal-hook="0.3"
+anyhow="1"
+serde={version="1",features=["derive"]}
+serde_json="1"
+indexmap={version="2",features=["serde"]}
+regex="1"
+evdev="0.13"
+zbus="5"
+tempfile="3"
+fontdue="0.9"
+image={version="0.25",default-features=false,features=["jpeg"]}
+clap={version="4",features=["derive"]}
+[profile.dev]
+debug=0
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+
+[lints]
+workspace = true
+
+[profile.daemon]
+inherits = "release"
+strip = "symbols"
