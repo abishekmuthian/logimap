@@ -23,6 +23,7 @@ launcher="$HOME/.local/bin/logimap"
 service_binary="$HOME/.local/libexec/logimap-daemon"
 unit="$HOME/.config/systemd/user/logimap.service"
 desktop="$HOME/.local/share/applications/logimap.desktop"
+icon="$HOME/.local/share/icons/hicolor/256x256/apps/logimap.png"
 profiles="${XDG_CONFIG_HOME:-$HOME/.config}/logimap/profiles.json"
 version=$("$binary" --version | awk '{print $NF}')
 if [[ -x "$launcher" ]] && (( !downgrade )); then
@@ -35,7 +36,7 @@ if [[ -f "$profiles" ]]; then "$binary" check; fi
 backup="$HOME/.local/share/logimap/backups"
 mkdir -p "$backup"
 backup=$(mktemp -d "$backup/upgrade.XXXXXXXX")
-for file in "$launcher" "$service_binary" "$profiles" "$desktop" "$unit"; do
+for file in "$launcher" "$service_binary" "$profiles" "$desktop" "$icon" "$unit"; do
   if [[ -f "$file" ]]; then cp -p -- "$file" "$backup/"; fi
 done
 echo "Rollback files: $backup"
@@ -59,6 +60,7 @@ for device in /sys/class/hidraw/hidraw*; do
 done
 sudo udevadm trigger --name-match=uinput || true
 install -Dm644 packaging/logimap.service "$unit"
+install -Dm644 packaging/logimap.png "$icon"
 install -Dm644 packaging/logimap.desktop "$desktop"
 install -Dm755 "${CARGO_TARGET_DIR:-target}/daemon/logimap" "$service_binary.new"
 mv -fT "$service_binary.new" "$service_binary"

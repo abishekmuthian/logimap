@@ -7,11 +7,20 @@ use gpui::{prelude::*, *};
 use gpui_component::{
     ActiveTheme, Root,
     input::{Input, InputEvent, InputState},
+    tooltip::Tooltip,
 };
-use std::{path::PathBuf, sync::Arc};
+use std::{cell::Cell, path::PathBuf, rc::Rc, sync::Arc, time::Duration};
 
-#[derive(Clone)]
-struct Tile(usize);
+const EDGE_WIDTH: Pixels = px(16.);
+const PAGE_HOVER_DELAY: Duration = Duration::from_millis(400);
+
+#[derive(Clone, PartialEq, Eq)]
+struct Tile {
+    profile: String,
+    page: usize,
+    key: usize,
+}
+
 impl Render for Tile {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div()
@@ -19,9 +28,45 @@ impl Render for Tile {
             .rounded_md()
             .bg(rgb(0x205ec9))
             .text_color(white())
-            .child(format!("Key {}", self.0 + 1))
+            .child(format!("Key {}", self.key + 1))
     }
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PageEdge {
+    Left,
+    Right,
+}
+
+impl PageEdge {
+    fn at(bounds: Bounds<Pixels>, position: Point<Pixels>) -> Option<Self> {
+        if !bounds.contains(&position) {
+            return None;
+        }
+        if position.x < bounds.left() + EDGE_WIDTH {
+            Some(Self::Left)
+        } else if position.x >= bounds.right() - EDGE_WIDTH {
+            Some(Self::Right)
+        } else {
+            None
+        }
+    }
+
+    fn adjacent(self, page: usize, count: usize) -> usize {
+        match self {
+            Self::Left => (page + count - 1) % count,
+            Self::Right => (page + 1) % count,
+        }
+    }
+}
+
+struct TileDrag {
+    source: Tile,
+    can_turn_page: bool,
+    edge: Option<PageEdge>,
+    page_turn: Option<Task<()>>,
+}
+
 struct Editor {
     cfg: Config,
     path: PathBuf,
@@ -38,6 +83,8 @@ struct Editor {
     recording: bool,
     focus: FocusHandle,
     tiles: Vec<Arc<Image>>,
+    grid_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    drag: Option<TileDrag>,
     subscriptions: Vec<Subscription>,
 }
 fn color(rgb: [u8; 3]) -> String {
@@ -52,18 +99,24 @@ fn parse_color(value: &str) -> Result<[u8; 3]> {
     let [_, r, g, b] = u32::from_str_radix(hex, 16)?.to_be_bytes();
     Ok([r, g, b])
 }
-fn swap(profile: &mut Profile, page: usize, from: usize, to: usize) {
-    let map = profile.edit(page);
-    let a = format!("GRID_{from}");
-    let b = format!("GRID_{to}");
-    let first = map.remove(&a);
-    let second = map.remove(&b);
+fn swap(profile: &mut Profile, from: (usize, usize), to: (usize, usize)) -> bool {
+    if from == to {
+        return false;
+    }
+    let (from_page, from_key) = from;
+    let (to_page, to_key) = to;
+    let a = format!("GRID_{from_key}");
+    let b = format!("GRID_{to_key}");
+    let first = profile.edit(from_page).remove(&a);
+    let second = profile.edit(to_page).remove(&b);
+    let changed = first != second;
     if let Some(v) = second {
-        map.insert(a, v);
+        profile.edit(from_page).insert(a, v);
     }
     if let Some(v) = first {
-        map.insert(b, v);
+        profile.edit(to_page).insert(b, v);
     }
+    changed
 }
 fn shortcut(key: &str, m: Modifiers) -> String {
     let mut parts = vec![];
@@ -93,6 +146,120 @@ fn shortcut(key: &str, m: Modifiers) -> String {
     parts.join("+")
 }
 impl Editor {
+    fn begin_tile_drag(&mut self, tile: &Tile, w: &mut Window, cx: &mut Context<Self>) {
+        self.drag = None;
+        if tile.profile != self.name || tile.page != self.page {
+            return;
+        }
+        if let Err(err) = self.flush(cx) {
+            self.status = err.to_string();
+            cx.notify();
+            return;
+        }
+        let profile = &self.cfg.profiles[&self.name];
+        let can_turn_page = profile.count() > 1
+            && profile
+                .page(tile.page)
+                .get(&format!("GRID_{}", tile.key))
+                .is_some_and(|binding| *binding != Binding::default());
+        self.drag = Some(TileDrag {
+            source: tile.clone(),
+            can_turn_page,
+            edge: None,
+            page_turn: None,
+        });
+        self.update_drag_edge(tile, w, cx);
+        cx.notify();
+    }
+
+    fn update_drag_edge(&mut self, tile: &Tile, w: &Window, cx: &mut Context<Self>) {
+        let edge = self
+            .grid_bounds
+            .get()
+            .and_then(|bounds| PageEdge::at(bounds, w.mouse_position()));
+        let Some(drag) = self.drag.as_mut() else {
+            return;
+        };
+        if drag.source != *tile || !drag.can_turn_page || drag.edge == edge {
+            return;
+        }
+        drag.edge = edge;
+        drag.page_turn = edge.map(|edge| {
+            cx.spawn_in(w, async move |view, cx| {
+                cx.background_executor().timer(PAGE_HOVER_DELAY).await;
+                let _ = cx.update(|w, cx| {
+                    let _ = view.update(cx, |this, cx| this.turn_drag_page(edge, w, cx));
+                });
+            })
+        });
+        cx.notify();
+    }
+
+    fn turn_drag_page(&mut self, edge: PageEdge, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(drag) = self.drag.as_mut() else {
+            return;
+        };
+        if drag.edge != Some(edge)
+            || !cx.has_active_drag()
+            || !w.is_window_active()
+            || self
+                .grid_bounds
+                .get()
+                .and_then(|bounds| PageEdge::at(bounds, w.mouse_position()))
+                != Some(edge)
+        {
+            return;
+        }
+        if let Err(err) = self.flush(cx) {
+            self.status = err.to_string();
+            cx.notify();
+            return;
+        }
+        let count = self.cfg.profiles[&self.name].count();
+        self.page = edge.adjacent(self.page, count);
+        self.load(w, cx);
+    }
+
+    fn release_tile_drag(&mut self, event: &MouseUpEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(drag) = self.drag.as_mut() {
+            drag.page_turn = None;
+            if event.button != MouseButton::Left {
+                self.drag = None;
+                cx.notify();
+                return;
+            }
+            // GPUI delivers a tile drop after the capture phase of this mouse release.
+            cx.defer_in(w, |this, _, cx| {
+                this.drag = None;
+                cx.notify();
+            });
+        }
+    }
+
+    fn drop_tile(&mut self, tile: &Tile, key: usize, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(drag) = self.drag.take() else {
+            return;
+        };
+        if drag.source != *tile || tile.profile != self.name {
+            return;
+        }
+        if let Err(err) = self.flush(cx) {
+            self.status = err.to_string();
+            cx.notify();
+            return;
+        }
+        if swap(
+            &mut self.cfg.profiles[&self.name],
+            (tile.page, tile.key),
+            (self.page, key),
+        ) {
+            self.dirty = true;
+            self.status = "Unsaved changes".into();
+        }
+        self.key = key;
+        self.load(w, cx);
+    }
+
     fn load(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.recording = false;
         self.closing = false;
@@ -186,6 +353,7 @@ impl Editor {
         cx.notify();
     }
     fn action(&mut self, action: &str, w: &mut Window, cx: &mut Context<Self>) -> Result<()> {
+        self.drag = None;
         self.recording = false;
         let confirmed = self.confirming.take();
         if matches!(action, "Delete page" | "Delete profile")
@@ -235,8 +403,8 @@ impl Editor {
                 .detach();
                 return Ok(());
             }
-            "Previous" => self.page = (self.page + n - 1) % n,
-            "Next" => self.page = (self.page + 1) % n,
+            "Previous" => self.page = PageEdge::Left.adjacent(self.page, n),
+            "Next" => self.page = PageEdge::Right.adjacent(self.page, n),
             "Add page" => {
                 self.cfg.profiles[&self.name]
                     .extra_pages
@@ -289,21 +457,49 @@ impl Editor {
         Ok(())
     }
     fn button(&self, label: &'static str, cx: &Context<Self>) -> impl IntoElement {
-        let accent = label == "Save";
+        let theme = cx.theme();
+        let (background, foreground, border, hover, pressed) = if label == "Save" {
+            (
+                rgb(0x205ec9).into(),
+                white(),
+                rgb(0x205ec9).into(),
+                rgb(0x194eae).into(),
+                rgb(0x153f8c).into(),
+            )
+        } else {
+            let destructive = matches!(label, "Delete page" | "Delete profile" | "Clear");
+            let (foreground, border) = if destructive {
+                let red = if theme.mode.is_dark() {
+                    rgb(0xfca5a5).into()
+                } else {
+                    rgb(0xb91c1c).into()
+                };
+                (red, red)
+            } else {
+                (theme.foreground, theme.muted_foreground)
+            };
+            let background = theme.background;
+            (
+                background,
+                foreground,
+                border,
+                background.blend(foreground.opacity(0.07)),
+                background.blend(foreground.opacity(0.14)),
+            )
+        };
         div()
             .id(label)
             .cursor_pointer()
             .rounded_md()
+            .border_1()
+            .border_color(border)
             .px_3()
             .py_2()
             .text_sm()
-            .bg(if accent {
-                rgb(0x205ec9).into()
-            } else {
-                cx.theme().secondary
-            })
-            .when(accent, |b| b.text_color(white()))
-            .hover(|s| s.bg(rgb(0x3674ce)).text_color(white()))
+            .bg(background)
+            .text_color(foreground)
+            .hover(|s| s.bg(hover))
+            .active(|s| s.bg(pressed))
             .child(label)
             .on_click(cx.listener(move |this, _, w, cx| {
                 if let Err(e) = this.action(label, w, cx) {
@@ -325,19 +521,57 @@ impl Render for Editor {
                 .bg(cx.theme().muted)
         };
         let row = || div().flex().items_center().gap_2();
-        let field = |i: usize, label: &'static str| {
+        let info_icon = || {
+            let color = cx.theme().muted_foreground;
             div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .flex_shrink_0()
+                .size(px(14.))
+                .rounded_full()
+                .border_1()
+                .border_color(color)
+                .text_color(color)
+                .text_size(px(10.))
+                .line_height(px(12.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child("i")
+        };
+        let field_container = |id: ElementId, help: &'static str| {
+            div()
+                .id(id)
+                .tooltip(move |w, cx| {
+                    Tooltip::element(move |_, _| div().w(px(280.)).whitespace_normal().child(help))
+                        .max_w(px(300.))
+                        .build(w, cx)
+                })
+                .on_hover(|hovered, w, _| {
+                    // GPUI checks tooltip visibility when drawing the next frame.
+                    if !hovered {
+                        w.refresh();
+                    }
+                })
+        };
+        let field = |i: usize, label: &'static str, help: &'static str| {
+            field_container(("editor-field", i).into(), help)
                 .flex()
                 .flex_col()
                 .gap_1()
                 .text_sm()
-                .child(label)
+                .child(row().child(label).child(info_icon()))
                 .child(Input::new(&self.fields[i]))
         };
         let mut profiles = panel()
             .w(px(218.))
             .child("Profiles")
-            .child(Input::new(&self.new_name))
+            .child(
+                field_container(
+                    "new-profile-name-field".into(),
+                    "Enter a unique name, then click New or Duplicate.",
+                )
+                .child(Input::new(&self.new_name).suffix(info_icon())),
+            )
             .child(
                 row()
                     .child(self.button("New", cx))
@@ -357,6 +591,7 @@ impl Render for Editor {
                     })
                     .child(name.clone())
                     .on_click(cx.listener(move |this, _, w, cx| {
+                        this.drag = None;
                         if let Err(e) = this.flush(cx) {
                             this.status = e.to_string();
                             cx.notify();
@@ -371,15 +606,22 @@ impl Render for Editor {
         }
         profiles = profiles.child(self.button("Delete profile", cx));
         let count = self.cfg.profiles[&self.name].count();
-        let mut grid = panel().items_center().child(
+        let grid = panel().px_0().items_center().child(
             row()
                 .child(self.button("Previous", cx))
                 .child(format!("Page {} / {count}", self.page + 1))
                 .child(self.button("Next", cx)),
         );
+        let mut tiles = div().flex().flex_col().gap_3();
         for r in 0..3 {
             let mut line = row();
             for i in r * 3..r * 3 + 3 {
+                let editor = cx.weak_entity();
+                let source = Tile {
+                    profile: self.name.clone(),
+                    page: self.page,
+                    key: i,
+                };
                 line = line.child(
                     div()
                         .id(("tile", i))
@@ -405,21 +647,57 @@ impl Render for Editor {
                             this.key = i;
                             this.load(w, cx);
                         }))
-                        .on_drag(Tile(i), |tile, _, _, cx| cx.new(|_| tile.clone()))
+                        .on_drag(source, move |tile, _, w, cx| {
+                            let _ = editor.update(cx, |this, cx| this.begin_tile_drag(tile, w, cx));
+                            cx.new(|_| tile.clone())
+                        })
                         .on_drop(cx.listener(move |this, tile: &Tile, w, cx| {
-                            if tile.0 == i || this.flush(cx).is_err() {
-                                return;
-                            }
-                            swap(&mut this.cfg.profiles[&this.name], this.page, tile.0, i);
-                            this.key = i;
-                            this.dirty = true;
-                            this.load(w, cx);
+                            this.drop_tile(tile, i, w, cx);
                         })),
                 );
             }
-            grid = grid.child(line);
+            tiles = tiles.child(line);
         }
-        grid = grid
+        let edge = |side, arrow| {
+            let drag = self.drag.as_ref().filter(|drag| drag.can_turn_page);
+            div()
+                .w(EDGE_WIDTH)
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_sm()
+                .text_color(cx.theme().muted_foreground)
+                .when(drag.is_some(), |d| d.child(arrow))
+                .when(drag.is_some_and(|drag| drag.edge == Some(side)), |d| {
+                    d.bg(cx.theme().primary)
+                        .text_color(cx.theme().primary_foreground)
+                })
+        };
+        let grid_bounds = self.grid_bounds.clone();
+        let grid = grid
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .on_drag_move(cx.listener(|this, e: &DragMoveEvent<Tile>, w, cx| {
+                        let tile = e.drag(cx).clone();
+                        this.update_drag_edge(&tile, w, cx);
+                    }))
+                    .child(edge(PageEdge::Left, "‹"))
+                    .child(tiles)
+                    .child(edge(PageEdge::Right, "›"))
+                    .child(
+                        canvas(
+                            move |bounds, _, _| grid_bounds.set(Some(bounds)),
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full(),
+                    ),
+            )
             .child(
                 row()
                     .child(self.button("Add page", cx))
@@ -429,8 +707,13 @@ impl Render for Editor {
         let mut details = panel()
             .w(px(305.))
             .child(format!("Key {}", self.key + 1))
-            .child(field(0, "Title"))
-            .child(field(1, "Shortcut"));
+            .child(field(0, "Title", "Text shown on the selected keypad key’s LCD."))
+            .child(field(
+                1,
+                "Shortcut",
+                "Type a shortcut or use Record. Use + for keys or buttons pressed together and commas \
+                 for steps in order. Use @500 to hold an input for 500 ms or wait:300 to pause for 300 ms.",
+            ));
         if self.recording {
             details = details.child(
                 div()
@@ -462,13 +745,35 @@ impl Render for Editor {
                     .child(self.button("Record", cx))
                     .child(self.button("Clear", cx)),
             )
-            .child(field(2, "Window class"))
-            .child(field(3, "Title regex"))
-            .child(field(4, "Background"))
-            .child(field(5, "Text color"));
+            .child(field(
+                2,
+                "Window class",
+                "Match the active window’s application class, for example org.mozilla.firefox. \
+                 Use * to match any class. To find the class name, use Detect Window Properties \
+                 in KDE’s Window Rules and click the target window.",
+            ))
+            .child(field(
+                3,
+                "Title regex",
+                "Optional case-insensitive pattern for the active window’s title, for example Firefox$. \
+                 Leave blank to match any title.",
+            ))
+            .child(field(
+                4,
+                "Background",
+                "Key background color for all pages in this profile. Use #RRGGBB, for example #1e1e1e.",
+            ))
+            .child(field(
+                5,
+                "Text color",
+                "Key text color for all pages in this profile. Use #RRGGBB, for example #ffffff.",
+            ));
+        let header_side = || div().w(rems(7.)).flex_shrink_0();
         div()
             .id("editor")
             .track_focus(&self.root)
+            .capture_any_mouse_up(cx.listener(Self::release_tile_drag))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::release_tile_drag))
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, w, cx| {
                 if this.recording || !e.keystroke.modifiers.control {
                     return;
@@ -497,14 +802,25 @@ impl Render for Editor {
                     .p_5()
                     .child(
                         row()
-                            .justify_between()
-                            .child(div().text_xl().child(if self.dirty {
+                            .child(header_side().text_xl().child(if self.dirty {
                                 "Logimap •"
                             } else {
                                 "Logimap"
                             }))
-                            .child(self.status.clone())
-                            .child(self.button("Save", cx)),
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .whitespace_normal()
+                                    .text_center()
+                                    .child(self.status.clone()),
+                            )
+                            .child(
+                                header_side()
+                                    .flex()
+                                    .justify_end()
+                                    .child(self.button("Save", cx)),
+                            ),
                     )
                     .child(
                         row()
@@ -530,6 +846,7 @@ pub fn run(cfg: Config, path: PathBuf) -> Result<()> {
         let result = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                app_id: Some("logimap".into()),
                 ..Default::default()
             },
             |w, cx| {
@@ -539,6 +856,7 @@ pub fn run(cfg: Config, path: PathBuf) -> Result<()> {
                     cx.observe_window_activation(w, |this: &mut Editor, w, cx| {
                         if !w.is_window_active() {
                             this.recording = false;
+                            this.drag = None;
                             cx.notify();
                         }
                     })
@@ -570,6 +888,8 @@ pub fn run(cfg: Config, path: PathBuf) -> Result<()> {
                         recording: false,
                         focus,
                         tiles: vec![],
+                        grid_bounds: Rc::default(),
+                        drag: None,
                         subscriptions: vec![],
                     };
                     editor.load(w, cx);
@@ -602,7 +922,7 @@ pub fn run(cfg: Config, path: PathBuf) -> Result<()> {
 }
 #[cfg(test)]
 mod tests {
-    use super::{Binding, Modifiers, Profile, shortcut, swap};
+    use super::{Binding, Modifiers, PageEdge, Profile, shortcut, swap};
     #[test]
     fn rearrange() {
         let mut p = Profile::default();
@@ -616,12 +936,44 @@ mod tests {
                 },
             );
         }
-        swap(&mut p, 1, 0, 1);
-        swap(&mut p, 1, 1, 8);
+        assert!(swap(&mut p, (1, 0), (1, 1)));
+        assert!(swap(&mut p, (1, 1), (1, 8)));
         assert_eq!(p.page(1)["GRID_0"].shortcut, "f2");
         assert_eq!(p.page(1)["GRID_8"].title, "0");
         assert!(!p.page(1).contains_key("GRID_1"));
         assert!(p.keys.is_empty());
+    }
+    #[test]
+    fn rearrange_between_pages() {
+        let mut p = Profile::default();
+        p.extra_pages.resize_with(2, Default::default);
+        let first = Binding {
+            title: "First".into(),
+            shortcut: "f1".into(),
+        };
+        let second = Binding {
+            title: "Second".into(),
+            shortcut: "f2".into(),
+        };
+        p.edit(0).insert("GRID_0".into(), first.clone());
+        p.edit(1).insert("GRID_0".into(), second.clone());
+
+        assert!(swap(&mut p, (0, 0), (1, 0)));
+        assert_eq!(p.page(0)["GRID_0"], second);
+        assert_eq!(p.page(1)["GRID_0"], first);
+        assert!(!swap(&mut p, (1, 0), (1, 0)));
+
+        assert!(swap(&mut p, (1, 0), (2, 8)));
+        assert!(p.page(1).is_empty());
+        assert_eq!(p.page(2)["GRID_8"], first);
+        assert!(!swap(&mut p, (1, 0), (2, 0)));
+    }
+    #[test]
+    fn drag_page_navigation_wraps() {
+        assert_eq!(PageEdge::Left.adjacent(0, 3), 2);
+        assert_eq!(PageEdge::Right.adjacent(2, 3), 0);
+        assert_eq!(PageEdge::Left.adjacent(1, 3), 0);
+        assert_eq!(PageEdge::Right.adjacent(1, 3), 2);
     }
     #[test]
     fn recording() {
