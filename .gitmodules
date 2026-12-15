@@ -2,7 +2,3 @@
 	path = logilinux
 	url = https://github.com/abishekmuthian/logilinux.git
 	branch = rust-rewrite
-[submodule "logilinux-sdk"]
-	path = logilinux-sdk
-	url = https://github.com/logilinux/logilinux-sdk.git
-	ignore = dirty

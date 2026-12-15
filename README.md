@@ -41,7 +41,7 @@ also exposes MX Dialpad events. The editor currently configures the Keypad.
 Use a recent Rust toolchain (1.95 or later), a native linker, pkg-config,
 DejaVu Sans Bold, Vulkan graphics drivers, and development packages for
 Wayland, XKB including xkbcommon-x11, XCB, Fontconfig and OpenSSL.
-Initialize only the LogiLinux submodule. Python and the SDK are unnecessary.
+Initialize the LogiLinux hardware crate, the repository's only submodule.
 
 ```bash
 git submodule update --init -- logilinux
@@ -84,8 +84,13 @@ To roll back, stop the service, restore the backed-up launcher to
 entry to `~/.local/share/applications/`. Restore the previous daemon under
 `~/.local/libexec/` if present. Run `systemctl --user daemon-reload` and
 `systemctl --user start logimap`. Restore profiles only if necessary.
-The legacy editable Python environment and C++ sources are retained during
-hardware parity testing. Uninstall with `./uninstall.sh`.
+Uninstall with `./uninstall.sh`.
+
+For rollback to the Python application, restore the legacy source tree
+at revision `ac464e5` in a separate checkout with its pinned C++ and SDK
+submodules. Follow that revision's installation instructions to rebuild
+the native module and point the editable Python installation at that checkout.
+The saved launcher and virtual environment alone depend on the old source path.
 
 ## Authoring profiles
 
