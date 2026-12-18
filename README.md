@@ -13,6 +13,11 @@ https://github.com/user-attachments/assets/5b78fd41-d095-4912-a823-83a7df15d3c8
 
 **Disclaimer:** This is not an official Logitech™ application. This project is not affiliated with, endorsed by, or sponsored by Logitech.
 
+## Credits
+
+The Rust hardware library implements the protocol from
+[LogiLinux](https://github.com/logilinux/logilinux).
+
 ## Features
 
 - **Application profiles:** automatically switch LCD labels and bindings
@@ -266,7 +271,4 @@ wraparound, all nine bindings, game timing, preview and USB reconnect.
 
 Logimap is GPL-3.0-licensed. See [LICENSE](LICENSE).
 
-## Credits
-
-The Rust hardware library implements the protocol from
-[LogiLinux](https://github.com/logilinux/logilinux).
+Earlier Python version used [LogiLinux](https://github.com/logilinux/logilinux) which is [MIT Licensed](https://github.com/logilinux/logilinux/blob/master/LICENSE).
