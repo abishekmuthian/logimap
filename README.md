@@ -35,9 +35,13 @@ The Rust hardware library implements the protocol from
 - **Live editing:** save to hot-reload the daemon, preview a page's labels
   on the device, and duplicate profiles with all their pages.
 
-## Rust rewrite
+## Requirements
 
-The Rust application supports KDE Plasma 6 on Wayland. It uses the MX Creative
+* KDE Plasma 6 on Wayland
+* Logitech Creative Console Keypad
+* Rust toolchain
+
+The application supports KDE Plasma 6 on Wayland. It uses the MX Creative
 Keypad (046d:c354) and a KWin JavaScript focus emitter. The hardware library
 also exposes MX Dialpad events. The editor currently configures the Keypad.
 
@@ -59,6 +63,8 @@ target/release/logimap check
 The read-only check validates the config, renders each page in memory, and
 reports device discovery. It needs an existing profile file. Run the editor
 once to create one. The device preview writes all nine images without saving.
+
+Note: If you had previous version of logimap(<0.3.0) use the uninstall script first before installing.
 
 ## Installation and rollback
 
