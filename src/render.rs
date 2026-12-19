@@ -378,8 +378,10 @@ mod tests {
             assert!(std::ptr::eq(text.pick('\u{e62b}'), &*n));
             assert!(std::ptr::eq(text.pick('A'), &*f));
         }
-        let mut p = Profile::default();
-        p.title_font = Some(default.to_string_lossy().into_owned());
+        let mut p = Profile {
+            title_font: Some(default.to_string_lossy().into_owned()),
+            ..Default::default()
+        };
         p.keys.entry("GRID_0".into()).or_default().title = "Full Screen".into();
         let explicit = tiles(&p, 0)?;
         p.title_font = None;
