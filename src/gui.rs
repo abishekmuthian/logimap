@@ -7,6 +7,7 @@ use gpui::{prelude::*, *};
 use gpui_component::{
     ActiveTheme, Root,
     input::{Input, InputEvent, InputState},
+    select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState},
     tooltip::Tooltip,
 };
 use std::{cell::Cell, path::PathBuf, rc::Rc, sync::Arc, time::Duration};
@@ -60,6 +61,59 @@ impl PageEdge {
     }
 }
 
+/// An entry in a font selector. An empty value means the default font.
+#[derive(Clone)]
+struct FontChoice {
+    label: SharedString,
+    value: String,
+}
+
+impl SelectItem for FontChoice {
+    type Value = String;
+    fn title(&self) -> SharedString {
+        self.label.clone()
+    }
+    fn value(&self) -> &String {
+        &self.value
+    }
+}
+
+type FontSelect = SelectState<SearchableVec<FontChoice>>;
+
+fn font_choices(current: Option<&str>, default: &str) -> Vec<FontChoice> {
+    let installed = render::system_fonts();
+    let mut items = vec![FontChoice {
+        label: default.to_owned().into(),
+        value: String::new(),
+    }];
+    if let Some(c) = current.filter(|c| !installed.iter().any(|f| f.name == *c)) {
+        items.push(FontChoice {
+            label: format!("{c} (not in font list)").into(),
+            value: c.to_owned(),
+        });
+    }
+    items.extend(installed.iter().map(|f| FontChoice {
+        label: f.name.clone().into(),
+        value: f.name.clone(),
+    }));
+    items
+}
+
+fn font_select(
+    current: Option<&str>,
+    default: &str,
+    w: &mut Window,
+    cx: &mut App,
+) -> Entity<FontSelect> {
+    let items = SearchableVec::new(font_choices(current, default));
+    let selected = current.unwrap_or_default().to_owned();
+    cx.new(|cx| {
+        let mut state = SelectState::new(items, None, w, cx).searchable(true);
+        state.set_selected_value(&selected, w, cx);
+        state
+    })
+}
+
 struct TileDrag {
     source: Tile,
     can_turn_page: bool,
@@ -74,6 +128,8 @@ struct Editor {
     page: usize,
     key: usize,
     fields: Vec<Entity<InputState>>,
+    /// Title font and icon font selectors.
+    fonts: Vec<Entity<FontSelect>>,
     new_name: Entity<InputState>,
     status: String,
     dirty: bool,
@@ -278,26 +334,52 @@ impl Editor {
             p.rule.title_regex.clone().unwrap_or_default(),
             color(p.bg_color),
             color(p.fg_color),
+            binding.icon,
         ]
         .into_iter()
         .map(|v| cx.new(|cx| InputState::new(w, cx).default_value(v)))
         .collect();
+        let (title_font, icon_font) = (p.title_font.clone(), p.icon_font.clone());
+        self.fonts = vec![
+            font_select(title_font.as_deref(), "Default (DejaVu Sans Bold)", w, cx),
+            font_select(icon_font.as_deref(), "Same as title font", w, cx),
+        ];
         for field in &self.fields {
             self.subscriptions
                 .push(cx.subscribe(field, |this, _, event: &InputEvent, cx| {
                     if matches!(event, InputEvent::Change) {
-                        this.dirty = true;
-                        this.confirming = None;
-                        this.closing = false;
-                        this.status = match this.flush(cx) {
-                            Ok(()) => "Unsaved changes".into(),
-                            Err(e) => e.to_string(),
-                        };
-                        cx.notify();
+                        this.edited(true, cx);
                     }
                 }));
         }
+        for font in &self.fonts {
+            self.subscriptions.push(cx.subscribe(
+                font,
+                |this, _, _: &SelectEvent<SearchableVec<FontChoice>>, cx| {
+                    let p = &this.cfg.profiles[&this.name];
+                    let before = (p.title_font.clone(), p.icon_font.clone());
+                    this.edited(false, cx);
+                    let p = &this.cfg.profiles[&this.name];
+                    if before != (p.title_font.clone(), p.icon_font.clone()) {
+                        this.dirty = true;
+                        this.status = "Unsaved changes".into();
+                    }
+                },
+            ));
+        }
         self.refresh();
+        cx.notify();
+    }
+    /// Applies editor fields to the profile after a change.
+    fn edited(&mut self, mark_dirty: bool, cx: &mut Context<Self>) {
+        self.dirty |= mark_dirty;
+        self.confirming = None;
+        self.closing = false;
+        match self.flush(cx) {
+            Ok(()) if self.dirty => self.status = "Unsaved changes".into(),
+            Ok(()) => {}
+            Err(e) => self.status = e.to_string(),
+        }
         cx.notify();
     }
     fn refresh(&mut self) {
@@ -316,18 +398,35 @@ impl Editor {
         let b = Binding {
             title: value(0),
             shortcut: value(1),
+            icon: value(6),
         };
         ensure!(b.title.len() <= 1024, "Title too long");
+        ensure!(b.icon.len() <= 64, "Icon too long");
         if !b.shortcut.is_empty() {
             inject::parse(&b.shortcut)?;
         }
         let bg = parse_color(&value(4))?;
         let fg = parse_color(&value(5))?;
+        let font = |i: usize| -> Result<Option<String>> {
+            let name = self.fonts[i]
+                .read(cx)
+                .selected_value()
+                .filter(|s| !s.is_empty())
+                .cloned();
+            if let Some(name) = &name {
+                render::load_font(Some(name))?;
+            }
+            Ok(name)
+        };
+        let title_font = font(0)?;
+        let icon_font = font(1)?;
         let p = &mut self.cfg.profiles[&self.name];
         let k = format!("GRID_{}", self.key);
         let changed = p.page(self.page).get(&k).cloned().unwrap_or_default() != b
             || p.bg_color != bg
-            || p.fg_color != fg;
+            || p.fg_color != fg
+            || p.title_font != title_font
+            || p.icon_font != icon_font;
         if b == Binding::default() {
             p.edit(self.page).remove(&k);
         } else {
@@ -337,6 +436,8 @@ impl Editor {
         p.rule.title_regex = Some(value(3)).filter(|s| !s.is_empty());
         p.bg_color = bg;
         p.fg_color = fg;
+        p.title_font = title_font;
+        p.icon_font = icon_font;
         if changed {
             self.refresh();
         }
@@ -562,6 +663,19 @@ impl Render for Editor {
                 .child(row().child(label).child(info_icon()))
                 .child(Input::new(&self.fields[i]))
         };
+        let font_field = |i: usize, label: &'static str, help: &'static str| {
+            field_container(("font-field", i).into(), help)
+                .flex()
+                .flex_col()
+                .gap_1()
+                .text_sm()
+                .child(row().child(label).child(info_icon()))
+                .child(
+                    Select::new(&self.fonts[i])
+                        .search_placeholder("Search installed fonts")
+                        .menu_width(px(320.)),
+                )
+        };
         let mut profiles = panel()
             .w(px(218.))
             .child("Profiles")
@@ -709,6 +823,12 @@ impl Render for Editor {
             .child(format!("Key {}", self.key + 1))
             .child(field(0, "Title", "Text shown on the selected keypad key’s LCD."))
             .child(field(
+                6,
+                "Icon",
+                "Optional glyph drawn above the title, for example a Nerd Font icon. \
+                 Paste the character. Set the Icon font below to a font that contains it.",
+            ))
+            .child(field(
                 1,
                 "Shortcut",
                 "Type a shortcut or use Record. Use + for keys or buttons pressed together and commas \
@@ -767,6 +887,18 @@ impl Render for Editor {
                 5,
                 "Text color",
                 "Key text color for all pages in this profile. Use #RRGGBB, for example #ffffff.",
+            ))
+            .child(font_field(
+                0,
+                "Title font",
+                "Installed font for titles in this profile. Type to search. \
+                 Restart the editor after installing new fonts.",
+            ))
+            .child(font_field(
+                1,
+                "Icon font",
+                "Installed font for icons in this profile, for example Symbols Nerd Font. \
+                 Missing glyphs fall back to the other font.",
             ));
         let header_side = || div().w(rems(7.)).flex_shrink_0();
         div()
@@ -873,6 +1005,7 @@ pub fn run(cfg: Config, path: PathBuf) -> Result<()> {
                         page: 0,
                         key: 0,
                         fields: vec![],
+                        fonts: vec![],
                         new_name: cx
                             .new(|cx| InputState::new(w, cx).placeholder("New profile name")),
                         status: if logilinux::keypads().is_ok_and(|p| !p.is_empty()) {
@@ -933,6 +1066,7 @@ mod tests {
                 Binding {
                     title: i.to_string(),
                     shortcut: format!("f{}", i + 1),
+                    ..Default::default()
                 },
             );
         }
@@ -950,10 +1084,12 @@ mod tests {
         let first = Binding {
             title: "First".into(),
             shortcut: "f1".into(),
+            icon: "\u{e62b}".into(),
         };
         let second = Binding {
             title: "Second".into(),
             shortcut: "f2".into(),
+            ..Default::default()
         };
         p.edit(0).insert("GRID_0".into(), first.clone());
         p.edit(1).insert("GRID_0".into(), second.clone());

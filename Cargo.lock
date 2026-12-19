@@ -3382,11 +3382,12 @@ dependencies = [
 
 [[package]]
 name = "logimap"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "clap",
  "evdev",
+ "fontdb 0.23.0",
  "fontdue",
  "gpui",
  "gpui-component",

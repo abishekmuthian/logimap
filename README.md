@@ -1,6 +1,6 @@
 # logimap
 
-![logimap Version 0.3.0](https://badgen.net/static/Version/0.3.0/cyan)
+![logimap Version 0.3.1](https://badgen.net/static/Version/0.3.1/cyan)
 
 **Per-application profile manager for the Logitech MX Creative Keypad on Linux.**
 
@@ -31,7 +31,10 @@ The Rust hardware library implements the protocol from
 - **[Pagination](#multiple-pages):** create multiple pages of nine bindings
   per profile and browse them with the keypad's left/right buttons.
 - **[Key rearrangement](#rearranging-keys):** drag bindings around the editor
-  grid to move or swap their titles and shortcuts together.
+  grid to move or swap their titles, icons and shortcuts together.
+- **[Icons and fonts](#icons-and-fonts):** draw an icon above each title,
+  for example a Nerd Font glyph. Pick each profile's title and icon fonts
+  from your installed fonts.
 - **Live editing:** save to hot-reload the daemon, preview a page's labels
   on the device, and duplicate profiles with all their pages.
 
@@ -50,6 +53,8 @@ also exposes MX Dialpad events. The editor currently configures the Keypad.
 Use a recent Rust toolchain (1.95 or later), a native linker, pkg-config,
 DejaVu Sans Bold, Vulkan graphics drivers, and development packages for
 Wayland, XKB including xkbcommon-x11, XCB, Fontconfig and OpenSSL.
+DejaVu Sans Bold is the default key font. To use icons, install a font
+that contains them, such as a [Nerd Font](https://www.nerdfonts.com/).
 Initialize the LogiLinux hardware crate, the repository's only submodule.
 
 ```bash
@@ -105,9 +110,13 @@ The saved launcher and virtual environment alone depend on the old source path.
 
 ## Authoring profiles
 
+![logimap profile editor](demo/logimap-gui.gif)
+
 Enter a unique profile name, click **New** or **Duplicate**, and set the
 window class and optional title regex. Use **Record** or type a shortcut.
-Use hex colors such as `#1e1e1e`. Press Ctrl+S to save or Ctrl+PageUp and Ctrl+PageDown to navigate. Save applies changes through file monitoring.
+Use hex colors such as `#1e1e1e`. Optionally paste an icon into **Icon**,
+then choose the profile's **Title font** and **Icon font** (see
+[Icons and fonts](#icons-and-fonts)). Press Ctrl+S to save or Ctrl+PageUp and Ctrl+PageDown to navigate. Save applies changes through file monitoring.
 The daemon also reloads on SIGHUP. A reload error retains the last valid config.
 Title patterns use Rust regex syntax. Python lookaround and backreferences
 are unsupported. A standalone `+` maps to Shift+Equals on the US layout.
@@ -188,14 +197,14 @@ stays on page 1. These two buttons are reserved for navigation and never
 fire shortcuts. The daemon remembers each profile's selected page across
 application switches and config reloads; restarting resets selections to
 page 1. Selecting a profile in the editor starts at page 1. **Duplicate**
-copies all of a profile's pages, bindings, colors, and matching rules.
+copies all of a profile's pages, bindings, colors, fonts and matching rules.
 
 ### Rearranging keys
 
 1. Open the profile and page you want to rearrange.
 2. Drag a key in the preview grid onto another slot. Dropping onto an
    occupied slot swaps both bindings; dropping onto an empty slot moves
-   the binding. Titles and complete shortcuts, including timing, move together.
+   the binding. Titles, icons and complete shortcuts, including timing, move together.
 3. Click **Save** to apply the layout to the daemon. Rearrangement affects
    only the current page.
 
@@ -251,6 +260,55 @@ Existing version 1 configs remain valid without changes. Empty pages are
 preserved, and each page shares its profile's colors and matching rules.
 Mouse macros and timing are stored in the existing `shortcut` string.
 Rearranging keys changes their `GRID_0`–`GRID_8` assignments within that page.
+
+### Icons and fonts
+
+Keys can show an icon above their title, for example a
+[Nerd Font](https://www.nerdfonts.com/) glyph. Each profile chooses its own
+fonts, and other profiles keep the default DejaVu Sans Bold. All three
+fields are optional and are not written when unset, so the file stays
+schema 1.
+
+| Field | Where | Default | Meaning |
+|---|---|---|---|
+| `icon` | Each key | none | Glyph(s) drawn above the title, or large and centred when the key has no title. Up to 64 bytes. |
+| `title_font` | Each profile | DejaVu Sans Bold | Font for titles |
+| `icon_font` | Each profile | Same as `title_font` | Font for icons |
+
+Font values name an installed face by family, weight and style, exactly as
+the editor lists them, for example `JetBrainsMono Nerd Font Bold` or
+`Symbols Nerd Font Regular`. Fonts are found in the fontconfig directories,
+including `~/.local/share/fonts`. A value starting with `/` or `~/` is read
+as a font file path instead. A character missing from one font is drawn
+with the other, so a symbols-only font works as `icon_font`, and a glyph
+typed into a title still renders. A font that is not installed fails
+validation: `logimap check` reports it, the editor refuses to save, and a
+reload keeps the last valid config.
+
+```json
+"nvim": {
+  "match": {"wm_class": "kitty", "title_regex": " - NVIM$"},
+  "title_font": "JetBrainsMono Nerd Font Bold",
+  "icon_font": "Symbols Nerd Font Regular",
+  "keys": {
+    "GRID_0": {"title": "Find Files", "icon": "\uf15c", "shortcut": "escape,space,f,f"},
+    "GRID_4": {"title": "Save", "icon": "\uf0c7", "shortcut": "ctrl+s"},
+    "GRID_8": {"icon": "\uf011", "shortcut": "escape,space,q,q"}
+  }
+}
+```
+
+JSON accepts `\uXXXX` escapes for icons, or you can paste the glyph
+directly. In the editor, paste the glyph into **Icon** and choose **Title
+font** and **Icon font** from the searchable lists of installed fonts. The
+first entry in each list restores the default. The **Icon** text box may
+show a placeholder square when the editor's own font lacks the glyph. The
+tile preview uses the profile's fonts and matches the keypad.
+
+The editor and daemon read the font list once at startup. Restart both
+after installing new fonts. The editor reads `profiles.json` only at
+startup, so reopen it after editing the file by hand. Saving from an
+editor that is already open overwrites those edits.
 
 ## Development
 

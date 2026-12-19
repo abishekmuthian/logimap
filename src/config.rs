@@ -20,6 +20,8 @@ pub fn path() -> Result<PathBuf> {
 pub struct Binding {
     pub title: String,
     pub shortcut: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub icon: String,
 }
 pub type Page = BTreeMap<String, Binding>;
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -49,6 +51,10 @@ pub struct Profile {
     pub keys: Page,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub extra_pages: Vec<Page>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title_font: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icon_font: Option<String>,
 }
 impl Default for Profile {
     fn default() -> Self {
@@ -58,6 +64,8 @@ impl Default for Profile {
             fg_color: [255; 3],
             keys: Page::new(),
             extra_pages: vec![],
+            title_font: None,
+            icon_font: None,
         }
     }
 }
@@ -131,6 +139,12 @@ impl Config {
                 })
                 .transpose()
                 .with_context(|| format!("invalid title regex in {name}"))?;
+            for (field, font) in [("title_font", &p.title_font), ("icon_font", &p.icon_font)] {
+                if let Some(path) = font {
+                    crate::render::load_font(Some(path))
+                        .with_context(|| format!("invalid {field} in {name}"))?;
+                }
+            }
             for page in std::iter::once(&p.keys).chain(&p.extra_pages) {
                 for (k, b) in page {
                     ensure!(
@@ -138,6 +152,7 @@ impl Config {
                         "invalid grid key"
                     );
                     ensure!(b.title.len() <= 1024, "title too long");
+                    ensure!(b.icon.len() <= 64, "icon too long");
                     if !b.shortcut.is_empty() {
                         crate::inject::parse(&b.shortcut)
                             .with_context(|| format!("invalid shortcut in {name} {k}"))?;
@@ -221,6 +236,34 @@ mod tests {
         cfg.version = 2;
         assert!(cfg.save(&path).is_err());
         assert_eq!(Config::load(&path)?.version, 1);
+        Ok(())
+    }
+    #[test]
+    fn icons_and_fonts() -> Result<()> {
+        let plain = serde_json::to_string(&Config::default())?;
+        assert!(!plain.contains("icon") && !plain.contains("font"));
+        let font = crate::render::default_font_path()?;
+        let mut cfg: Config = serde_json::from_str(&format!(
+            r#"{{"profiles":{{"default":{{"title_font":{font:?},"icon_font":{font:?},"keys":{{"GRID_0":{{"title":"Vim","icon":""}}}}}}}}}}"#,
+            font = font.to_string_lossy()
+        ))?;
+        cfg.validate()?;
+        let back: Config = serde_json::from_str(&serde_json::to_string(&cfg)?)?;
+        let p = &back.profiles["default"];
+        assert_eq!(p.keys["GRID_0"].icon, "\u{e62b}");
+        assert_eq!(p.title_font, p.icon_font);
+        assert!(p.title_font.is_some());
+        cfg.profiles["default"].icon_font = Some("/nonexistent/font.ttf".into());
+        assert!(cfg.validate().is_err());
+        cfg.profiles["default"].icon_font = Some("relative.ttf".into());
+        assert!(cfg.validate().is_err());
+        cfg.profiles["default"].icon_font = None;
+        cfg.profiles["default"]
+            .keys
+            .entry("GRID_0".into())
+            .or_default()
+            .icon = "x".repeat(65);
+        assert!(cfg.validate().is_err());
         Ok(())
     }
     #[test]
