@@ -20,6 +20,7 @@ pub fn path() -> Result<PathBuf> {
 pub struct Binding {
     pub title: String,
     pub shortcut: String,
+    /// Glyphs, an image path or a freedesktop icon name; see `icons::kind`.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub icon: String,
 }
@@ -152,7 +153,10 @@ impl Config {
                         "invalid grid key"
                     );
                     ensure!(b.title.len() <= 1024, "title too long");
-                    ensure!(b.icon.len() <= 64, "icon too long");
+                    ensure!(
+                        b.icon.len() <= crate::icons::max_len(&b.icon),
+                        "icon too long"
+                    );
                     if !b.shortcut.is_empty() {
                         crate::inject::parse(&b.shortcut)
                             .with_context(|| format!("invalid shortcut in {name} {k}"))?;

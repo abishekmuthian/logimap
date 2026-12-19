@@ -1,6 +1,6 @@
 use crate::{
     config::{Binding, Config, Profile},
-    inject, render,
+    icons, inject, render,
 };
 use anyhow::{Result, ensure};
 use gpui::{prelude::*, *};
@@ -401,7 +401,7 @@ impl Editor {
             icon: value(6),
         };
         ensure!(b.title.len() <= 1024, "Title too long");
-        ensure!(b.icon.len() <= 64, "Icon too long");
+        ensure!(b.icon.len() <= icons::max_len(&b.icon), "Icon too long");
         if !b.shortcut.is_empty() {
             inject::parse(&b.shortcut)?;
         }
@@ -825,8 +825,10 @@ impl Render for Editor {
             .child(field(
                 6,
                 "Icon",
-                "Optional glyph drawn above the title, for example a Nerd Font icon. \
-                 Paste the character. Set the Icon font below to a font that contains it.",
+                "Optional icon drawn above the title. Paste a glyph, for example a Nerd Font \
+                 icon, and set the Icon font below to a font that contains it. Or use an image \
+                 path (PNG, JPEG, WebP, GIF or SVG; ~ is your home folder) or an icon name from \
+                 your icon theme, for example firefox or media-playback-start.",
             ))
             .child(field(
                 1,
