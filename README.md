@@ -1,6 +1,6 @@
 # logimap
 
-![logimap Version 0.3.1](https://badgen.net/static/Version/0.3.1/cyan)
+![logimap Version 0.3.2](https://badgen.net/static/Version/0.3.2/cyan)
 
 **Per-application profile manager for the Logitech MX Creative Keypad on Linux.**
 
