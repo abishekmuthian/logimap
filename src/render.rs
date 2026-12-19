@@ -77,7 +77,22 @@ pub fn default_font_path() -> Result<PathBuf> {
         .into_iter()
         .map(|dir| PathBuf::from(format!("/usr/share/fonts/{dir}/DejaVuSans-Bold.ttf")))
         .find(|p| p.is_file())
+        // Fontconfig finds a user-installed copy, e.g. under
+        // ~/.local/share/fonts on an immutable system, or else the closest
+        // bold sans.
+        .or_else(|| fc_match("DejaVu Sans:style=Bold"))
         .context("install DejaVu Sans Bold")
+}
+fn fc_match(pattern: &str) -> Option<PathBuf> {
+    let out = std::process::Command::new("fc-match")
+        .args(["-f", "%{file}", pattern])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()
+        .filter(|o| o.status.success())?;
+    let path = PathBuf::from(String::from_utf8(out.stdout).ok()?.trim());
+    path.is_file().then_some(path)
 }
 fn resolve(path: &str) -> Result<PathBuf> {
     let path = path.trim();
