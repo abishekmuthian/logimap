@@ -1,5 +1,6 @@
 use crate::{
     config::Config,
+    icons,
     inject::{self, STOP},
     paint, render,
 };
@@ -116,6 +117,8 @@ fn display(tx: SyncSender<Message>, next: Pending, wake: mpsc::Receiver<()>) {
                             .is_none_or(|old: &Job| !Arc::ptr_eq(&old.0, &job.0))
                         {
                             cache.clear();
+                            // Pick up newly installed apps and icon themes.
+                            icons::clear_caches();
                         }
                         current = Some(job);
                         dirty = true;
