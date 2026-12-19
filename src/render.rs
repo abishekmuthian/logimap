@@ -1,7 +1,7 @@
-use crate::config::Profile;
+use crate::{config::Profile, icons};
 use anyhow::{Context, Result, anyhow, ensure};
 use fontdue::Font;
-use image::{Rgb, RgbImage};
+use image::{Rgb, RgbImage, RgbaImage};
 use std::{
     collections::BTreeMap,
     io::Read,
@@ -77,7 +77,22 @@ pub fn default_font_path() -> Result<PathBuf> {
         .into_iter()
         .map(|dir| PathBuf::from(format!("/usr/share/fonts/{dir}/DejaVuSans-Bold.ttf")))
         .find(|p| p.is_file())
+        // Fontconfig finds a user-installed copy, e.g. under
+        // ~/.local/share/fonts on an immutable system, or else the closest
+        // bold sans.
+        .or_else(|| fc_match("DejaVu Sans:style=Bold"))
         .context("install DejaVu Sans Bold")
+}
+fn fc_match(pattern: &str) -> Option<PathBuf> {
+    let out = std::process::Command::new("fc-match")
+        .args(["-f", "%{file}", pattern])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()
+        .filter(|o| o.status.success())?;
+    let path = PathBuf::from(String::from_utf8(out.stdout).ok()?.trim());
+    path.is_file().then_some(path)
 }
 fn resolve(path: &str) -> Result<PathBuf> {
     let path = path.trim();
@@ -154,17 +169,23 @@ fn width(f: Fonts, s: &str, size: f32) -> f32 {
         .map(|c| f.pick(c).metrics(c, size).advance_width)
         .sum()
 }
-fn wrap(f: Fonts, title: &str, size: f32) -> Option<Vec<String>> {
+const ICON_ONLY: u32 = 88;
+const ICON_WITH_LABEL: u32 = 70;
+const LABEL_SIZES: [f32; 7] = [15., 14., 13., 12., 11., 10., 9.];
+/// Wraps `title` into at most `max_lines` lines of `max_w` px. Above the
+/// smallest size, a word that doesn't fit or too many lines is a failure, so
+/// the caller can try a smaller size; at 9 px the text is cut instead.
+fn wrap(f: Fonts, title: &str, size: f32, max_w: f32, max_lines: usize) -> Option<Vec<String>> {
     let mut lines = vec![String::new()];
     let mut len = 0.;
     for word in title.split_whitespace() {
         let w = width(f, word, size);
-        if w > 106. && size > 9. {
+        if w > max_w && size > 9. {
             return None;
         }
         if len > 0. {
             let gap = width(f, " ", size);
-            if len + w + gap > 106. {
+            if len + w + gap > max_w {
                 lines.push(String::new());
                 len = 0.;
             } else {
@@ -174,15 +195,15 @@ fn wrap(f: Fonts, title: &str, size: f32) -> Option<Vec<String>> {
         }
         for c in word.chars() {
             let advance = f.pick(c).metrics(c, size).advance_width;
-            if len + advance > 106. {
+            if len + advance > max_w {
                 lines.push(String::new());
                 len = 0.;
             }
-            if lines.len() > 3 {
+            if lines.len() > max_lines {
                 if size > 9. {
                     return None;
                 }
-                lines.truncate(3);
+                lines.truncate(max_lines);
                 return Some(lines);
             }
             lines.last_mut()?.push(c);
@@ -200,14 +221,57 @@ fn draw(img: &mut RgbImage, f: Fonts, line: &str, size: f32, baseline: i32, fg: 
             let u = (x.round() as i32 + m.xmin + (i % m.width) as i32) as u32;
             let v = (baseline - m.ymin - m.height as i32 + (i / m.width) as i32) as u32;
             if let Some(px) = img.get_pixel_mut_checked(u, v) {
-                for (b, fg) in px.0.iter_mut().zip(fg) {
-                    *b =
-                        ((u16::from(*b) * (255 - a as u16) + u16::from(fg) * a as u16) / 255) as u8;
-                }
+                blend(px, fg, a);
             }
         }
         x += m.advance_width;
     }
+}
+fn blend(px: &mut Rgb<u8>, color: [u8; 3], a: u8) {
+    for (b, c) in px.0.iter_mut().zip(color) {
+        *b = ((u16::from(*b) * (255 - u16::from(a)) + u16::from(c) * u16::from(a)) / 255) as u8;
+    }
+}
+fn is_dark(rgb: [u8; 3]) -> bool {
+    let [r, g, b] = rgb.map(f32::from);
+    0.299 * r + 0.587 * g + 0.114 * b < 128.
+}
+/// An image icon in a `b`-px box, with the key's title as a label of up to
+/// two lines under it, sized on its own.
+fn image_tile(f: Fonts, profile: &Profile, icon: &RgbaImage, title: &str, b: u32) -> RgbImage {
+    let mut img = RgbImage::from_pixel(118, 118, Rgb(profile.bg_color));
+    let (lines, size) = if title.is_empty() {
+        (vec![], 0.)
+    } else {
+        LABEL_SIZES
+            .iter()
+            .find_map(|&s| wrap(f, title, s, 110., 2).map(|l| (l, s)))
+            .unwrap_or_default()
+    };
+    let label = if lines.is_empty() {
+        0
+    } else {
+        6 + (size as i32 + 3) * lines.len() as i32 - 3
+    };
+    // Lay out against the full square box, not the image's own height, so a
+    // wide image is centred in its slot and its label lines up with the
+    // labels on square-icon keys.
+    let top = (118 - (b as i32 + label)) / 2;
+    let x0 = (118 - icon.width() as i32) / 2;
+    let y0 = top + (b as i32 - icon.height() as i32) / 2;
+    for (x, y, p) in icon.enumerate_pixels() {
+        let [r, g, bl, a] = p.0;
+        if let Some(px) = img.get_pixel_mut_checked((x0 + x as i32) as u32, (y0 + y as i32) as u32)
+        {
+            blend(px, [r, g, bl], a);
+        }
+    }
+    let mut baseline = top + b as i32 + 6 + (size * 0.82) as i32;
+    for line in lines {
+        draw(&mut img, f, &line, size, baseline, profile.fg_color);
+        baseline += size as i32 + 3;
+    }
+    img
 }
 /// Picks an icon size that fits the tile width and returns it with the glyph
 /// extents above (`top`) and below (`bottom`, negative) the baseline.
@@ -242,19 +306,43 @@ pub fn tiles(profile: &Profile, page: usize) -> Result<Vec<Vec<u8>>> {
         primary: &icon_font,
         fallback: &title_font,
     };
+    let dark = is_dark(profile.bg_color);
     let keys: Vec<_> = (0..9)
         .map(|i| {
-            profile
+            let (title, icon) = profile
                 .page(page)
                 .get(&format!("GRID_{i}"))
-                .map_or(("", ""), |b| (b.title.as_str(), b.icon.trim()))
+                .map_or(("", ""), |b| (b.title.as_str(), b.icon.trim()));
+            let b = if title.trim().is_empty() {
+                ICON_ONLY
+            } else {
+                ICON_WITH_LABEL
+            };
+            let kind = icons::kind(icon);
+            let image = (kind != icons::Kind::Glyphs)
+                .then(|| icons::load(icon, b, dark))
+                .flatten()
+                .map(|img| (img, b));
+            // A missing image file falls back to a text key; an icon name
+            // no theme has is drawn as glyphs.
+            let glyphs = if kind == icons::Kind::Path || image.is_some() {
+                ""
+            } else {
+                icon
+            };
+            (title, glyphs, image)
         })
         .collect();
+    // Text keys share one font size, so the page looks even; image keys size
+    // their labels on their own.
     let (size, layouts) = [20., 18., 16., 14., 12., 11., 10., 9.]
         .into_iter()
         .find_map(|s| {
             keys.iter()
-                .map(|(t, _)| wrap(text, t, s))
+                .map(|(t, _, image)| match image {
+                    Some(_) => Some(vec![]),
+                    None => wrap(text, t, s, 106., 3),
+                })
                 .collect::<Option<Vec<_>>>()
                 .map(|l| (s, l))
         })
@@ -262,7 +350,16 @@ pub fn tiles(profile: &Profile, page: usize) -> Result<Vec<Vec<u8>>> {
     layouts
         .into_iter()
         .zip(&keys)
-        .map(|(mut lines, (_, icon))| {
+        .map(|(mut lines, (title, icon, image))| {
+            if let Some((image, b)) = image {
+                return Ok(logilinux::encode(&image_tile(
+                    text,
+                    profile,
+                    image,
+                    title.trim(),
+                    *b,
+                ))?);
+            }
             let mut img = RgbImage::from_pixel(118, 118, Rgb(profile.bg_color));
             let fg = profile.fg_color;
             let mut baseline = if icon.is_empty() {
@@ -317,12 +414,12 @@ mod tests {
             primary: &f,
             fallback: &f,
         };
-        assert!(wrap(f, "Fullscreen", 20.).is_none());
+        assert!(wrap(f, "Fullscreen", 20., 106., 3).is_none());
         assert_eq!(
-            wrap(f, "Fullscreen", 12.),
+            wrap(f, "Fullscreen", 12., 106., 3),
             Some(vec!["Fullscreen".to_owned()])
         );
-        assert!(wrap(f, &"W".repeat(512), 9.).is_some_and(|l| l.len() == 3));
+        assert!(wrap(f, &"W".repeat(512), 9., 106., 3).is_some_and(|l| l.len() == 3));
         Ok(())
     }
     #[test]
@@ -341,6 +438,45 @@ mod tests {
         assert_eq!((img.width(), img.height()), (118, 118));
         p.keys.entry("GRID_1".into()).or_default().icon = "★".repeat(64 / 3);
         tiles(&p, 0)?;
+        Ok(())
+    }
+    #[test]
+    fn image_icons_and_fallback() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let svg = dir.path().join("dot.svg");
+        std::fs::write(
+            &svg,
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><circle cx="5" cy="5" r="5" fill="#0f0"/></svg>"##,
+        )?;
+        let mut p = Profile::default();
+        let mut set = |key: &str, title: &str, icon: String| {
+            let b = p.keys.entry(key.into()).or_default();
+            b.title = title.into();
+            b.icon = icon;
+        };
+        set("GRID_0", "", svg.display().to_string());
+        set("GRID_1", "Play", svg.display().to_string());
+        set(
+            "GRID_2",
+            "Play",
+            dir.path().join("missing.png").display().to_string(),
+        );
+        set("GRID_3", "Play", String::new());
+        set("GRID_4", "Play", "no-such-icon-name".into());
+        let t = tiles(&p, 0)?;
+        assert_eq!(t[2], t[3], "a missing image falls back to the text key");
+        assert_ne!(t[4], t[3], "an unknown icon name is drawn as glyphs");
+        assert_ne!(t[1], t[3]);
+        let green = |tile: &[u8]| -> Result<usize> {
+            let img = image::load_from_memory(tile)?.to_rgb8();
+            Ok(img.pixels().filter(|p| p.0[1] > 200 && p.0[0] < 80).count())
+        };
+        // 88 px icon alone, 70 px with a label (JPEG blurs the edges).
+        let (alone, labelled) = (green(&t[0])?, green(&t[1])?);
+        assert!(
+            alone > 5000 && labelled > 3000 && alone > labelled,
+            "{alone} {labelled}"
+        );
         Ok(())
     }
     #[test]

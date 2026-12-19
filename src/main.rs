@@ -8,6 +8,7 @@ mod config;
 mod daemon;
 #[cfg(feature = "gui")]
 mod gui;
+mod icons;
 mod inject;
 mod render;
 use anyhow::Result;
