@@ -319,19 +319,25 @@ The `icon` value is read as:
 - **an image file path** if it contains `/` or ends in an image extension.
   PNG, JPEG, SVG, WebP and GIF work. `~` is expanded, and relative paths
   are relative to your home directory.
-- **an icon name** if it is a single word of ASCII letters, digits and
-  `-_.+`, for example `firefox`, `org.kde.dolphin`, `utilities-terminal`,
-  `media-playback-start` or `audio-volume-muted`. Short names find
-  reverse-DNS app icons too, so `spotify` finds Flatpak's
-  `com.spotify.Client`. Browse names with KDE's **Icon Explorer**
-  (`cuttlefish`, in the `plasma-sdk` package), or look in
-  `/usr/share/icons/breeze/`. A name that no theme has is drawn as glyphs
-  with the icon font.
-- **glyphs** otherwise, as described above.
+- **an icon name first** if it is a single word of 2 or more ASCII letters,
+  digits and `-_.+` with at least one letter, for example `kde`, `firefox`,
+  `org.kde.dolphin`, `utilities-terminal`, `media-playback-start` or
+  `audio-volume-muted`. If an icon theme has that name, the key shows the
+  icon. If not, the word is drawn as text with the icon font, so a label
+  such as `F1` or `Esc` still works. Short names find reverse-DNS app icons
+  too, so `spotify` finds Flatpak's `com.spotify.Client`. Browse names with
+  KDE's **Icon Explorer** (`cuttlefish`, in the `plasma-sdk` package), or
+  look in `/usr/share/icons/breeze/`.
+- **glyphs**, drawn as they are, otherwise: anything with non-ASCII
+  characters (Nerd Font symbols, emoji, `★`), a single character, digits
+  only, or several words.
 
 An image is drawn with the title as a small label underneath (up to two
 lines), or larger when the key has no title. The editor grid previews the
-result immediately. **Save** to apply it to the daemon.
+result once you stop typing. **Save** to apply it to the daemon.
+
+Image files can be up to 16 MiB, and bitmaps up to 4096×4096 pixels; larger
+files are not loaded. Animated GIFs and WebPs show their first frame.
 
 Icon names are looked up in Breeze, hicolor (including Flatpak app icons),
 Adwaita, and Oxygen. Monochrome Breeze icons use the variant that contrasts

@@ -5,7 +5,7 @@
 //! glyphs drawn with the profile's icon font (see [`kind`]). Icon names are
 //! looked up in the installed icon themes, Flatpak app icons included.
 //! Inside a distrobox or toolbox container the host's themes under
-//! `/run/host` are searched too.
+//! `/run/host` are searched too. Animated images show their first frame.
 use image::{Rgba, RgbaImage, imageops::FilterType};
 use std::{
     collections::{HashMap, HashSet},
@@ -36,6 +36,13 @@ const LIGHT_BG_THEMES: &[&str] = &[
 const EXTS: &[&str] = &["svg", "png", "jpg", "jpeg", "webp", "gif"];
 /// Theme trees are shallow; this only guards against symlink loops.
 const MAX_DEPTH: usize = 8;
+/// Image files bigger than this are not loaded. Icons are drawn at most
+/// 88x88 pixels, so this leaves plenty of room for photos and large SVGs.
+const MAX_FILE_BYTES: u64 = 16 << 20;
+/// Bitmaps wider or taller than this are not decoded: a small, highly
+/// compressed file can otherwise need gigabytes of memory once decoded.
+/// 4096x4096 still fits a 12-megapixel photo and needs at most 64 MiB.
+const MAX_DIMENSION: u32 = 4096;
 
 #[derive(Default)]
 struct Caches {
@@ -310,15 +317,26 @@ pub fn load(icon: &str, size: u32, dark: bool) -> Option<Arc<RgbaImage>> {
 }
 
 fn decode(path: &Path, size: u32) -> anyhow::Result<RgbaImage> {
+    let bytes = fs::metadata(path)?.len();
+    anyhow::ensure!(
+        bytes <= MAX_FILE_BYTES,
+        "file is {} MiB, the limit is {} MiB",
+        bytes >> 20,
+        MAX_FILE_BYTES >> 20
+    );
     let svg = path
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("svg"));
     if svg {
         return rasterize_svg(path, size);
     }
-    let img = image::ImageReader::open(path)?
-        .with_guessed_format()?
-        .decode()?;
+    let mut reader = image::ImageReader::open(path)?.with_guessed_format()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_DIMENSION);
+    limits.max_image_height = Some(MAX_DIMENSION);
+    reader.limits(limits);
+    // Animated GIFs and WebPs decode to their first frame.
+    let img = reader.decode()?;
     let (w, h) = fit(img.width(), img.height(), size);
     Ok(img.resize_exact(w, h, FilterType::Lanczos3).to_rgba8())
 }
@@ -428,6 +446,18 @@ mod tests {
         assert_eq!(img.dimensions(), (70, 35));
         assert_eq!(img.get_pixel(35, 17).0, [255, 0, 0, 255]);
         assert!(load(&format!("{name}.missing.png"), 70, true).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_huge_images() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let ok = dir.path().join("ok.png");
+        let huge = dir.path().join("huge.png");
+        RgbaImage::new(MAX_DIMENSION, 1).save(&ok)?;
+        RgbaImage::new(MAX_DIMENSION + 1, 1).save(&huge)?;
+        assert!(decode(&ok, 70).is_ok());
+        assert!(decode(&huge, 70).is_err());
         Ok(())
     }
 }
