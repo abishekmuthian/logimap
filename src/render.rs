@@ -77,6 +77,15 @@ pub fn default_font_path() -> Result<PathBuf> {
         .into_iter()
         .map(|dir| PathBuf::from(format!("/usr/share/fonts/{dir}/DejaVuSans-Bold.ttf")))
         .find(|p| p.is_file())
+        // A copy elsewhere in the fontconfig directories, e.g. under
+        // ~/.local/share/fonts on an immutable system such as Silverblue.
+        // The font list is scanned once, so this stays cheap per redraw.
+        .or_else(|| {
+            system_fonts()
+                .iter()
+                .find(|f| f.name == "DejaVu Sans Bold")
+                .map(|f| f.path.clone())
+        })
         .context("install DejaVu Sans Bold")
 }
 fn resolve(path: &str) -> Result<PathBuf> {
