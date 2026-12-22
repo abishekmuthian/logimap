@@ -32,9 +32,10 @@ The Rust hardware library implements the protocol from
   per profile and browse them with the keypad's left/right buttons.
 - **[Key rearrangement](#rearranging-keys):** drag bindings around the editor
   grid to move or swap their titles, icons and shortcuts together.
-- **[Icons and fonts](#icons-and-fonts):** draw an icon above each title,
-  for example a Nerd Font glyph. Pick each profile's title and icon fonts
-  from your installed fonts.
+- **[Icons and fonts](#icons-and-fonts):** draw an icon above each title:
+  a Nerd Font glyph, an image (PNG, JPEG, SVG, ...) or any installed theme
+  icon such as `firefox` or `media-playback-start`. Pick each profile's
+  title and icon fonts from your installed fonts.
 - **Live editing:** save to hot-reload the daemon, preview a page's labels
   on the device, and duplicate profiles with all their pages.
 
@@ -263,15 +264,16 @@ Rearranging keys changes their `GRID_0`–`GRID_8` assignments within that page.
 
 ### Icons and fonts
 
-Keys can show an icon above their title, for example a
-[Nerd Font](https://www.nerdfonts.com/) glyph. Each profile chooses its own
+Keys can show an icon above their title: a
+[Nerd Font](https://www.nerdfonts.com/) glyph, an image file, or a theme icon
+(see [Image and theme icons](#image-and-theme-icons)). Each profile chooses its own
 fonts, and other profiles keep the default DejaVu Sans Bold. All three
 fields are optional and are not written when unset, so the file stays
 schema 1.
 
 | Field | Where | Default | Meaning |
 |---|---|---|---|
-| `icon` | Each key | none | Glyph(s) drawn above the title, or large and centred when the key has no title. Up to 64 bytes. |
+| `icon` | Each key | none | Glyph(s), an image path or a theme icon name, drawn above the title, or large and centred when the key has no title. Up to 64 bytes, or 4096 for an image path. |
 | `title_font` | Each profile | DejaVu Sans Bold | Font for titles |
 | `icon_font` | Each profile | Same as `title_font` | Font for icons |
 
@@ -309,6 +311,48 @@ The editor and daemon read the font list once at startup. Restart both
 after installing new fonts. The editor reads `profiles.json` only at
 startup, so reopen it after editing the file by hand. Saving from an
 editor that is already open overwrites those edits.
+
+#### Image and theme icons
+
+The `icon` value is read as:
+
+- **an image file path** if it contains `/` or ends in an image extension.
+  PNG, JPEG, SVG, WebP and GIF work. `~` is expanded, and relative paths
+  are relative to your home directory.
+- **an icon name first** if it is a single word of 2 or more ASCII letters,
+  digits and `-_.+` with at least one letter, for example `kde`, `firefox`,
+  `org.kde.dolphin`, `utilities-terminal`, `media-playback-start` or
+  `audio-volume-muted`. If an icon theme has that name, the key shows the
+  icon. If not, the word is drawn as text with the icon font, so a label
+  such as `F1` or `Esc` still works. Short names find reverse-DNS app icons
+  too, so `spotify` finds Flatpak's `com.spotify.Client`. Browse names with
+  KDE's **Icon Explorer** (`cuttlefish`, in the `plasma-sdk` package), or
+  look in `/usr/share/icons/breeze/`.
+- **glyphs**, drawn as they are, otherwise: anything with non-ASCII
+  characters (Nerd Font symbols, emoji, `★`), a single character, digits
+  only, or several words.
+
+An image is drawn with the title as a small label underneath (up to two
+lines), or larger when the key has no title. The editor grid previews the
+result once you stop typing. **Save** to apply it to the daemon.
+
+Image files can be up to 16 MiB, and bitmaps up to 4096×4096 pixels; larger
+files are not loaded. Animated GIFs and WebPs show their first frame.
+
+Icon names are looked up in Breeze, hicolor (including Flatpak app icons),
+Adwaita, and Oxygen. Monochrome Breeze icons use the variant that contrasts
+with the profile's `bg_color` (Breeze Dark on dark keys). Inside a
+distrobox or toolbox, the host's themes are searched as well. If an image
+file can't be found or decoded, the key falls back to its text title and
+the log shows `Icon not found` or `Cannot load icon`. Saving the config
+rescans icon themes, so icons from newly installed apps work without
+restarting the daemon. SVGs are rendered by logimap itself; no extra tools
+are needed.
+
+```json
+"GRID_0": {"title": "New Tab", "icon": "tab-new", "shortcut": "ctrl+t"},
+"GRID_1": {"title": "Play", "icon": "~/icons/play.svg", "shortcut": "space"}
+```
 
 ## Development
 

@@ -1,6 +1,6 @@
 use crate::{
     config::{Binding, Config, Profile},
-    inject, render,
+    icons, inject, render,
 };
 use anyhow::{Result, ensure};
 use gpui::{prelude::*, *};
@@ -14,6 +14,10 @@ use std::{cell::Cell, path::PathBuf, rc::Rc, sync::Arc, time::Duration};
 
 const EDGE_WIDTH: Pixels = px(16.);
 const PAGE_HOVER_DELAY: Duration = Duration::from_millis(400);
+/// How long typing must pause before the grid preview is redrawn. Looking up
+/// an icon name no theme has scans the icon theme folders, so each keystroke
+/// would otherwise start a scan for the partial name.
+const PREVIEW_DELAY: Duration = Duration::from_millis(250);
 
 #[derive(Clone, PartialEq, Eq)]
 struct Tile {
@@ -139,6 +143,8 @@ struct Editor {
     recording: bool,
     focus: FocusHandle,
     tiles: Vec<Arc<Image>>,
+    /// The pending grid redraw; replacing it cancels the previous one.
+    preview: Option<Task<()>>,
     grid_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     drag: Option<TileDrag>,
     subscriptions: Vec<Subscription>,
@@ -367,7 +373,7 @@ impl Editor {
                 },
             ));
         }
-        self.refresh();
+        self.refresh(Duration::ZERO, cx);
         cx.notify();
     }
     /// Applies editor fields to the profile after a change.
@@ -382,18 +388,34 @@ impl Editor {
         }
         cx.notify();
     }
-    fn refresh(&mut self) {
-        match render::tiles(&self.cfg.profiles[&self.name], self.page) {
-            Ok(v) => {
-                self.tiles = v
-                    .into_iter()
-                    .map(|data| Arc::new(Image::from_bytes(ImageFormat::Jpeg, data)))
-                    .collect()
+    /// Redraws the grid preview after `delay`, off the UI thread, so icon
+    /// lookups and image decoding never block typing.
+    fn refresh(&mut self, delay: Duration, cx: &mut Context<Self>) {
+        let profile = self.cfg.profiles[&self.name].clone();
+        let page = self.page;
+        self.preview = Some(cx.spawn(async move |view, cx| {
+            if !delay.is_zero() {
+                cx.background_executor().timer(delay).await;
             }
-            Err(e) => self.status = e.to_string(),
-        }
+            let tiles = cx
+                .background_executor()
+                .spawn(async move { render::tiles(&profile, page) })
+                .await;
+            let _ = view.update(cx, |this, cx| {
+                match tiles {
+                    Ok(v) => {
+                        this.tiles = v
+                            .into_iter()
+                            .map(|data| Arc::new(Image::from_bytes(ImageFormat::Jpeg, data)))
+                            .collect()
+                    }
+                    Err(e) => this.status = e.to_string(),
+                }
+                cx.notify();
+            });
+        }));
     }
-    fn flush(&mut self, cx: &App) -> Result<()> {
+    fn flush(&mut self, cx: &mut Context<Self>) -> Result<()> {
         let value = |i: usize| self.fields[i].read(cx).value().to_string();
         let b = Binding {
             title: value(0),
@@ -401,7 +423,7 @@ impl Editor {
             icon: value(6),
         };
         ensure!(b.title.len() <= 1024, "Title too long");
-        ensure!(b.icon.len() <= 64, "Icon too long");
+        ensure!(b.icon.len() <= icons::max_len(&b.icon), "Icon too long");
         if !b.shortcut.is_empty() {
             inject::parse(&b.shortcut)?;
         }
@@ -439,7 +461,7 @@ impl Editor {
         p.title_font = title_font;
         p.icon_font = icon_font;
         if changed {
-            self.refresh();
+            self.refresh(PREVIEW_DELAY, cx);
         }
         Ok(())
     }
@@ -825,8 +847,10 @@ impl Render for Editor {
             .child(field(
                 6,
                 "Icon",
-                "Optional glyph drawn above the title, for example a Nerd Font icon. \
-                 Paste the character. Set the Icon font below to a font that contains it.",
+                "Optional icon drawn above the title. Paste a glyph, for example a Nerd Font \
+                 icon, and set the Icon font below to a font that contains it. Or use an image \
+                 path (PNG, JPEG, WebP, GIF or SVG; ~ is your home folder) or an icon name from \
+                 your icon theme, for example firefox or media-playback-start.",
             ))
             .child(field(
                 1,
@@ -1021,6 +1045,7 @@ pub fn run(cfg: Config, path: PathBuf) -> Result<()> {
                         recording: false,
                         focus,
                         tiles: vec![],
+                        preview: None,
                         grid_bounds: Rc::default(),
                         drag: None,
                         subscriptions: vec![],
