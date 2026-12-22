@@ -54,8 +54,10 @@ also exposes MX Dialpad events. The editor currently configures the Keypad.
 Use a recent Rust toolchain (1.95 or later), a native linker, pkg-config,
 DejaVu Sans Bold, Vulkan graphics drivers, and development packages for
 Wayland, XKB including xkbcommon-x11, XCB, Fontconfig and OpenSSL.
-DejaVu Sans Bold is the default key font. To use icons, install a font
-that contains them, such as a [Nerd Font](https://www.nerdfonts.com/).
+DejaVu Sans Bold is the default key font; a copy installed for your user,
+e.g. under `~/.local/share/fonts` on an immutable system, works too. To use
+icons, install a font that contains them, such as a
+[Nerd Font](https://www.nerdfonts.com/).
 Initialize the LogiLinux hardware crate, the repository's only submodule.
 
 ```bash
