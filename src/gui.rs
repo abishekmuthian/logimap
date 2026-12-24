@@ -510,12 +510,12 @@ impl Editor {
                 return Ok(());
             }
             "Preview on device" => {
-                let tiles = render::tiles(&self.cfg.profiles[&self.name], self.page)?;
+                let frame = render::screen_frame(&self.cfg.profiles[&self.name], self.page)?;
                 self.status = "Sending preview…".into();
                 cx.spawn(async move |view, cx| {
                     let result = cx
                         .background_executor()
-                        .spawn(async move { crate::paint(&mut logilinux::Keypad::open()?, &tiles) })
+                        .spawn(async move { crate::paint(&mut logilinux::Keypad::open()?, &frame) })
                         .await;
                     let _ = view.update(cx, |this, cx| {
                         this.status =

@@ -33,10 +33,8 @@ enum Action {
     PaintTest,
     Check,
 }
-fn paint(device: &mut Keypad, tiles: &[Vec<u8>]) -> Result<()> {
-    for (i, tile) in tiles.iter().enumerate() {
-        device.display(Region::key(i as u8)?, tile)?;
-    }
+fn paint(device: &mut Keypad, frame: &[u8]) -> Result<()> {
+    device.display(Region::SCREEN, frame)?;
     Ok(())
 }
 fn main() -> Result<()> {
@@ -61,14 +59,14 @@ fn main() -> Result<()> {
                     },
                 );
             }
-            paint(&mut Keypad::open()?, &render::tiles(&p, 0)?)
+            paint(&mut Keypad::open()?, &render::screen_frame(&p, 0)?)
         }
         Action::Check => {
             let cfg = Config::load(&path)?;
             let mut pages = 0;
             for profile in cfg.profiles.values() {
                 for i in 0..profile.count() {
-                    render::tiles(profile, i)?;
+                    render::screen_frame(profile, i)?;
                     pages += 1;
                 }
             }

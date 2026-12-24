@@ -286,7 +286,7 @@ fn icon_layout(f: Fonts, icon: &str, mut size: f32) -> (f32, i32, i32) {
         (size, top, bottom)
     }
 }
-pub fn tiles(profile: &Profile, page: usize) -> Result<Vec<Vec<u8>>> {
+fn tile_images(profile: &Profile, page: usize) -> Result<Vec<RgbImage>> {
     let title_font = load_font(profile.title_font.as_deref())?;
     let icon_font = match &profile.icon_font {
         Some(p) => load_font(Some(p))?,
@@ -341,18 +341,12 @@ pub fn tiles(profile: &Profile, page: usize) -> Result<Vec<Vec<u8>>> {
                 .map(|l| (s, l))
         })
         .context("layout failed")?;
-    layouts
+    Ok(layouts
         .into_iter()
         .zip(&keys)
         .map(|(mut lines, (title, icon, image))| {
             if let Some((image, b)) = image {
-                return Ok(logilinux::encode(&image_tile(
-                    text,
-                    profile,
-                    image,
-                    title.trim(),
-                    *b,
-                ))?);
+                return image_tile(text, profile, image, title.trim(), *b);
             }
             let mut img = RgbImage::from_pixel(118, 118, Rgb(profile.bg_color));
             let fg = profile.fg_color;
@@ -375,13 +369,88 @@ pub fn tiles(profile: &Profile, page: usize) -> Result<Vec<Vec<u8>>> {
                 draw(&mut img, text, &line, size, baseline, fg);
                 baseline += size as i32 + 3;
             }
-            Ok(logilinux::encode(&img)?)
+            img
         })
-        .collect()
+        .collect())
+}
+
+#[cfg(any(feature = "gui", test))]
+pub fn tiles(profile: &Profile, page: usize) -> Result<Vec<Vec<u8>>> {
+    Ok(tile_images(profile, page)?
+        .iter()
+        .map(logilinux::encode)
+        .collect::<std::io::Result<_>>()?)
+}
+
+pub fn screen_frame(profile: &Profile, page: usize) -> Result<Vec<u8>> {
+    use logilinux::Region;
+    let Region(left, top, width, height) = Region::SCREEN;
+    let mut frame = RgbImage::from_pixel(width.into(), height.into(), Rgb(profile.bg_color));
+    for (i, tile) in tile_images(profile, page)?.iter().enumerate() {
+        let Region(x, y, _, _) = Region::key(i as u8)?;
+        image::imageops::replace(&mut frame, tile, (x - left).into(), (y - top).into());
+    }
+    encode_frame(&frame)
+}
+
+fn encode_frame(frame: &RgbImage) -> Result<Vec<u8>> {
+    // The image length in the keypad header is a 16-bit field.
+    let mut jpeg = Vec::new();
+    for quality in [85, 70, 50, 30, 10, 1] {
+        jpeg.clear();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, quality)
+            .encode_image(frame)?;
+        if jpeg.len() <= usize::from(u16::MAX) {
+            return Ok(jpeg);
+        }
+    }
+    anyhow::bail!("keypad frame exceeds the 65535-byte image limit")
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn full_frame_positions_and_blanking() -> Result<()> {
+        use logilinux::Region;
+        let mut p = Profile {
+            bg_color: [0; 3],
+            fg_color: [255; 3],
+            ..Profile::default()
+        };
+        for i in 0..9 {
+            p.keys.entry(format!("GRID_{i}")).or_default().title = format!("Slot {i}");
+        }
+        p.extra_pages.push(Default::default());
+        let tiles = tile_images(&p, 0)?;
+        let frame = image::load_from_memory(&screen_frame(&p, 0)?)?.to_rgb8();
+        assert_eq!(frame.dimensions(), (434, 434));
+        let Region(left, top, _, _) = Region::SCREEN;
+        for (i, tile) in tiles.iter().enumerate() {
+            let Region(x, y, _, _) = Region::key(i as u8)?;
+            for (dx, dy, original) in tile.enumerate_pixels() {
+                let pixel = frame.get_pixel(u32::from(x - left) + dx, u32::from(y - top) + dy);
+                assert!(pixel[0].abs_diff(original[0]) < 40, "misplaced tile {i}");
+            }
+        }
+        let empty = image::load_from_memory(&screen_frame(&p, 1)?)?.to_rgb8();
+        assert!(empty.pixels().all(|p| p[0] < 5));
+        Ok(())
+    }
+
+    #[test]
+    fn detailed_frame_fits_the_hardware_length_field() -> Result<()> {
+        let mut seed = 1u32;
+        let noise = RgbImage::from_fn(434, 434, |_, _| {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            let [r, g, b, _] = seed.to_be_bytes();
+            Rgb([r, g, b])
+        });
+        assert!(logilinux::encode(&noise)?.len() > usize::from(u16::MAX));
+        let encoded = encode_frame(&noise)?;
+        assert!(encoded.len() <= usize::from(u16::MAX));
+        assert_eq!(image::load_from_memory(&encoded)?.width(), 434);
+        Ok(())
+    }
     #[test]
     fn lcd_dimensions_and_blanking() -> Result<()> {
         let mut p = Profile::default();

@@ -1,6 +1,6 @@
 # logimap
 
-![logimap Version 0.3.2](https://badgen.net/static/Version/0.3.2/cyan)
+![logimap Version 0.3.4](https://badgen.net/static/Version/0.3.4/cyan)
 
 **Per-application profile manager for the Logitech MX Creative Keypad on Linux.**
 
@@ -70,7 +70,7 @@ target/release/logimap check
 
 The read-only check validates the config, renders each page in memory, and
 reports device discovery. It needs an existing profile file. Run the editor
-once to create one. The device preview writes all nine images without saving.
+once to create one. The device preview sends the nine keys as one screen image without saving.
 
 Note: If you had previous version of logimap(<0.3.0) use the uninstall script first before installing.
 

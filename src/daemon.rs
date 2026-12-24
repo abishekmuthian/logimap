@@ -4,7 +4,7 @@ use crate::{
     inject::{self, STOP},
     paint, render,
 };
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use logilinux::{Button, Event, Keypad};
 use std::{
     collections::HashMap,
@@ -23,6 +23,7 @@ const KWIN: &str = "org.kde.KWin";
 const SCRIPT: &str = "logimap-focus";
 const BUS: &str = "org.logimap.Focus1";
 const RETRY: Duration = Duration::from_secs(2);
+const RESUME_SETTLE: Duration = Duration::from_secs(2);
 pub fn install(bus: &Connection) -> Result<()> {
     let scripting = Proxy::new(bus, KWIN, "/Scripting", "org.kde.kwin.Scripting")?;
     if scripting.call::<_, _, bool>("isScriptLoaded", &(SCRIPT,))? {
@@ -51,9 +52,30 @@ pub fn install(bus: &Connection) -> Result<()> {
 enum Message {
     Focus(String, String),
     Press(Button),
+    Resumed(Instant),
+}
+
+fn watch_resume(bus: &Connection, tx: SyncSender<Message>) -> Result<thread::JoinHandle<()>> {
+    let logind = Proxy::new(
+        bus,
+        "org.freedesktop.login1",
+        "/org/freedesktop/login1",
+        "org.freedesktop.login1.Manager",
+    )?;
+    let signals = logind.receive_signal("PrepareForSleep")?;
+    Ok(thread::spawn(move || {
+        for signal in signals {
+            if matches!(signal.body().deserialize::<bool>(), Ok(false))
+                && tx.send(Message::Resumed(Instant::now())).is_err()
+            {
+                break;
+            }
+        }
+    }))
 }
 struct Focus(SyncSender<Message>);
-#[zbus::interface(name = "org.logimap.Focus1")]
+// Handle activations in arrival order, including the bus daemon's sender check.
+#[zbus::interface(name = "org.logimap.Focus1", spawn = false)]
 impl Focus {
     async fn notify(
         &self,
@@ -83,9 +105,52 @@ impl Focus {
 }
 type Job = (Arc<Config>, String, usize);
 type Pending = Arc<Mutex<Option<Job>>>;
+#[derive(Default)]
+struct Screen {
+    current: Option<Job>,
+    cache: HashMap<(String, usize), Vec<u8>>,
+}
+
+impl Screen {
+    fn update(
+        &mut self,
+        job: Option<Job>,
+        reopened: bool,
+        write: impl FnOnce(&[u8]) -> Result<()>,
+    ) -> Result<()> {
+        if let Some(job) = job {
+            if self
+                .current
+                .as_ref()
+                .is_none_or(|old| !Arc::ptr_eq(&old.0, &job.0))
+            {
+                self.cache.clear();
+                icons::clear_caches();
+            }
+            self.current = Some(job);
+        } else if !reopened {
+            return Ok(());
+        }
+        let Some((cfg, name, page)) = &self.current else {
+            return Ok(());
+        };
+        if self.cache.len() >= 32 {
+            self.cache.clear();
+        }
+        let key = (name.clone(), *page);
+        if !self.cache.contains_key(&key) {
+            self.cache.insert(
+                key.clone(),
+                render::screen_frame(&cfg.profiles[name], *page)?,
+            );
+        }
+        write(&self.cache[&key])
+            .with_context(|| format!("writing profile {name:?} page {}", page + 1))
+    }
+}
+
 fn display(tx: SyncSender<Message>, next: Pending, wake: mpsc::Receiver<()>) {
-    let mut current = None;
-    let mut cache = HashMap::new();
+    let mut screen = Screen::default();
     while !STOP.load(Ordering::Relaxed) {
         let result = (|| -> Result<()> {
             let mut device = Keypad::open()?;
@@ -109,47 +174,27 @@ fn display(tx: SyncSender<Message>, next: Pending, wake: mpsc::Receiver<()>) {
                     }
                     disconnected.store(true, Ordering::Relaxed);
                 });
-                let mut dirty = true;
+                let mut reopened = true;
                 while !STOP.load(Ordering::Relaxed) && !disconnected.load(Ordering::Relaxed) {
-                    if let Some(job) = next.lock().ok().and_then(|mut p| p.take()) {
-                        if current
-                            .as_ref()
-                            .is_none_or(|old: &Job| !Arc::ptr_eq(&old.0, &job.0))
-                        {
-                            cache.clear();
-                            // Pick up newly installed apps and icon themes.
-                            icons::clear_caches();
-                        }
-                        current = Some(job);
-                        dirty = true;
+                    let job = next.lock().ok().and_then(|mut slot| slot.take());
+                    if let Err(e) = screen.update(job, reopened, |frame| {
+                        paint(&mut device, frame)?;
+                        // Let the LCD process this JPEG. Focus and input handling continue
+                        // while the pending slot coalesces intervening page changes.
+                        thread::sleep(Duration::from_millis(80));
+                        Ok(())
+                    }) {
+                        disconnected.store(true, Ordering::Relaxed);
+                        return Err(e);
                     }
-                    if dirty && let Some((cfg, name, page)) = &current {
-                        let key = (name.clone(), *page);
-                        if cache.len() >= 32 {
-                            cache.clear();
-                        }
-                        let result = (|| -> Result<()> {
-                            if !cache.contains_key(&key) {
-                                cache.insert(
-                                    key.clone(),
-                                    render::tiles(&cfg.profiles[name], *page)?,
-                                );
-                            }
-                            paint(&mut device, &cache[&key])
-                        })();
-                        if let Err(e) = result {
-                            disconnected.store(true, Ordering::Relaxed);
-                            return Err(e);
-                        }
-                        dirty = false;
-                    }
+                    reopened = false;
                     let _ = wake.recv_timeout(Duration::from_millis(200));
                 }
                 Ok(())
             })
         })();
         if let Err(e) = result {
-            diagnostic!("Keypad unavailable: {e}");
+            diagnostic!("Keypad unavailable: {e:#}");
         }
         if !STOP.load(Ordering::Relaxed) {
             let _ = wake.recv_timeout(RETRY);
@@ -162,6 +207,7 @@ struct State {
     pages: HashMap<String, usize>,
     focus: Option<(String, String)>,
     dirty: bool,
+    resume_repaint: Option<Instant>,
 }
 impl State {
     fn new(cfg: Config) -> Self {
@@ -171,6 +217,7 @@ impl State {
             pages: HashMap::new(),
             focus: None,
             dirty: true,
+            resume_repaint: None,
         }
     }
     fn reload(&mut self, new: Config) {
@@ -193,12 +240,22 @@ impl State {
     fn page(&self) -> usize {
         self.pages.get(&self.name).copied().unwrap_or(0)
     }
-    fn paint_job(&mut self) -> Option<Job> {
+    fn paint_job(&mut self, now: Instant) -> Option<Job> {
+        if self.resume_repaint.is_some_and(|due| now >= due) {
+            self.resume_repaint = None;
+            self.dirty = true;
+            diagnostic!(
+                "Requesting repaint after resume: profile {:?}, page {}",
+                self.name,
+                self.page() + 1
+            );
+        }
         std::mem::take(&mut self.dirty).then(|| (self.cfg.clone(), self.name.clone(), self.page()))
     }
     fn handle(&mut self, msg: Message) -> Option<Vec<inject::Step>> {
         let profile = &self.cfg.profiles[&self.name];
         match msg {
+            Message::Resumed(at) => self.resume_repaint = Some(at + RESUME_SETTLE),
             Message::Focus(c, t) => {
                 let name = self.cfg.resolve(&c, &t);
                 if self.name != name {
@@ -275,6 +332,11 @@ pub fn run(config: Config, path: PathBuf) -> Result<()> {
     let next = Arc::new(Mutex::new(None));
     let pending = next.clone();
     let (wake, events) = mpsc::sync_channel(1);
+    let resume = Connection::system()
+        .map_err(anyhow::Error::from)
+        .and_then(|bus| Ok((watch_resume(&bus, tx.clone())?, bus)))
+        .map_err(|e| diagnostic!("Resume notifications unavailable: {e:#}"))
+        .ok();
     let hardware = thread::spawn(move || display(tx, pending, events));
     let mut state = State::new(config);
     let stamp = || fs::metadata(&path).and_then(|m| m.modified()).ok();
@@ -292,7 +354,7 @@ pub fn run(config: Config, path: PathBuf) -> Result<()> {
                 }
             }
         }
-        if let Some(job) = state.paint_job() {
+        if let Some(job) = state.paint_job(Instant::now()) {
             if let Ok(mut slot) = next.lock() {
                 *slot = Some(job);
             }
@@ -306,6 +368,11 @@ pub fn run(config: Config, path: PathBuf) -> Result<()> {
         }
     }
     drop(send);
+    drop(rx);
+    if let Some((listener, bus)) = resume {
+        let _ = bus.close();
+        let _ = listener.join();
+    }
     let _ = wake.try_send(());
     let _ = worker.join();
     let _ = hardware.join();
@@ -322,7 +389,7 @@ mod tests {
         )?;
         cfg.validate()?;
         let mut state = State::new(cfg.clone());
-        assert_eq!(state.paint_job().map(|j| j.2), Some(0));
+        assert_eq!(state.paint_job(Instant::now()).map(|j| j.2), Some(0));
         assert_eq!(
             state.handle(Message::Press(Button::Grid(0))),
             Some(inject::parse("a")?)
@@ -335,11 +402,11 @@ mod tests {
         assert_eq!(state.page(), 2);
         state.handle(Message::Focus("ZED".into(), String::new()));
         assert_eq!(
-            state.paint_job().map(|(_, n, i)| (n, i)),
+            state.paint_job(Instant::now()).map(|(_, n, i)| (n, i)),
             Some(("zed".into(), 0))
         );
         state.handle(Message::Press(Button::Next));
-        assert!(state.paint_job().is_none());
+        assert!(state.paint_job(Instant::now()).is_none());
         state.handle(Message::Focus("other".into(), String::new()));
         assert_eq!(state.page(), 2);
         state.handle(Message::Press(Button::Next));
@@ -348,39 +415,152 @@ mod tests {
         cfg.profiles["default"].extra_pages.pop();
         state.reload(cfg.clone());
         assert_eq!(state.page(), 1);
-        assert!(state.paint_job().is_some());
+        assert!(state.paint_job(Instant::now()).is_some());
         state.reload(cfg);
-        assert!(state.paint_job().is_some());
+        assert!(state.paint_job(Instant::now()).is_some());
+        Ok(())
+    }
+    struct TestBus {
+        process: std::process::Child,
+        _runtime: tempfile::TempDir,
+        address: String,
+    }
+    impl Drop for TestBus {
+        fn drop(&mut self) {
+            let _ = self.process.kill();
+            let _ = self.process.wait();
+        }
+    }
+    impl TestBus {
+        fn start() -> Result<Self> {
+            use std::io::{BufRead, BufReader};
+            use std::process::{Command, Stdio};
+
+            let runtime = tempfile::tempdir()?;
+            let process = Command::new("dbus-daemon")
+                .env("XDG_RUNTIME_DIR", runtime.path())
+                .args(["--session", "--nofork", "--print-address"])
+                .stdout(Stdio::piped())
+                .spawn()?;
+            let mut bus = Self {
+                process,
+                _runtime: runtime,
+                address: String::new(),
+            };
+            let stdout = bus.process.stdout.take().context("no stdout")?;
+            BufReader::new(stdout).read_line(&mut bus.address)?;
+            ensure!(!bus.address.trim().is_empty(), "private bus unavailable");
+            Ok(bus)
+        }
+        fn connect(&self) -> Result<Connection> {
+            Ok(zbus::blocking::connection::Builder::address(self.address.trim())?.build()?)
+        }
+    }
+    #[test]
+    fn logind_resume_signal() -> Result<()> {
+        let bus = TestBus::start()?;
+        let owner = bus.connect()?;
+        owner.request_name("org.freedesktop.login1")?;
+        let client = bus.connect()?;
+        let (tx, rx) = mpsc::sync_channel(2);
+        let listener = watch_resume(&client, tx)?;
+        for sleeping in [true, false] {
+            owner.emit_signal(
+                None::<&str>,
+                "/org/freedesktop/login1",
+                "org.freedesktop.login1.Manager",
+                "PrepareForSleep",
+                &sleeping,
+            )?;
+        }
+        assert!(matches!(
+            rx.recv_timeout(Duration::from_secs(2))?,
+            Message::Resumed(_)
+        ));
+        client.close()?;
+        listener
+            .join()
+            .map_err(|_| anyhow::anyhow!("resume listener panicked"))?;
+        assert!(rx.try_recv().is_err());
+        Ok(())
+    }
+    #[test]
+    fn rapid_focus_switches_send_the_final_page_as_one_frame() -> Result<()> {
+        let cfg: Config = serde_json::from_str(
+            r#"{"profiles":{"default":{"keys":{"GRID_7":{"title":"Settings"}}},"kitty":{"match":{"wm_class":"kitty"},"keys":{"GRID_4":{"title":"paste"}}},"firefox":{"match":{"wm_class":"firefox"},"keys":{"GRID_8":{"title":"Zoom Reset"}}}}}"#,
+        )?;
+        let mut state = State::new(cfg);
+        let mut screen = Screen::default();
+        let now = Instant::now();
+        let mut pending = state.paint_job(now);
+        for _ in 0..5 {
+            screen.update(pending.take(), false, |_| Ok(()))?;
+            for app in ["kitty", "firefox", "other", "kitty", "firefox"] {
+                state.handle(Message::Focus(app.into(), String::new()));
+                if let Some(job) = state.paint_job(now) {
+                    pending = Some(job);
+                }
+            }
+        }
+        let expected = render::screen_frame(&state.cfg.profiles["firefox"], 0)?;
+        let mut sent = Vec::new();
+        screen.update(pending, false, |frame| {
+            sent.push(frame.to_vec());
+            Ok(())
+        })?;
+        assert_eq!(sent, [expected]);
+        Ok(())
+    }
+    #[test]
+    fn resume_repaints_current_page_and_recovers_from_partial_write() -> Result<()> {
+        let cfg: Config = serde_json::from_str(
+            r#"{"profiles":{"default":{},"firefox":{"match":{"wm_class":"firefox"},"extra_pages":[{"GRID_8":{"title":"Zoom Reset"}}]}}}"#,
+        )?;
+        let mut state = State::new(cfg);
+        let now = Instant::now();
+        let later = now + RESUME_SETTLE;
+        let mut screen = Screen::default();
+        screen.update(state.paint_job(now), true, |_| Ok(()))?;
+        state.handle(Message::Resumed(now));
+        assert!(state.paint_job(later - Duration::from_millis(1)).is_none());
+        let (cfg, profile, page) = state
+            .paint_job(later)
+            .context("same profile needs repaint")?;
+        assert_eq!((profile.as_str(), page), ("default", 0));
+        screen.update(Some((cfg, profile, page)), false, |tiles| {
+            assert_eq!(image::load_from_memory(tiles)?.width(), 434);
+            Ok(())
+        })?;
+        assert!(state.paint_job(later).is_none());
+
+        state.handle(Message::Resumed(later));
+        state.handle(Message::Focus("firefox".into(), String::new()));
+        state.handle(Message::Press(Button::Next));
+        let expected = render::screen_frame(&state.cfg.profiles["firefox"], 1)?;
+        screen.update(state.paint_job(later), false, |tiles| {
+            assert_eq!(tiles, expected);
+            Ok(())
+        })?;
+        let due = later + RESUME_SETTLE;
+        let mut device = Vec::new();
+        let result = screen.update(state.paint_job(due), false, |tiles| {
+            device.extend_from_slice(&tiles[..tiles.len() / 2]);
+            Err(std::io::Error::from(std::io::ErrorKind::NotConnected).into())
+        });
+        assert!(result.is_err());
+        assert_ne!(device, expected);
+        screen.update(state.paint_job(due), true, |tiles| {
+            device = tiles.to_vec();
+            Ok(())
+        })?;
+        assert_eq!(device, expected);
+        assert!(state.paint_job(due).is_none());
         Ok(())
     }
     #[test]
     fn focus_owner() -> Result<()> {
-        // A private bus prevents tests from interacting with the desktop session.
-        use std::io::{BufRead, BufReader};
-        use std::process::{Child, Command, Stdio};
-        struct Bus(Child);
-        impl Drop for Bus {
-            fn drop(&mut self) {
-                let _ = self.0.kill();
-                let _ = self.0.wait();
-            }
-        }
-        let runtime = tempfile::tempdir()?;
-        let mut bus = Bus(Command::new("dbus-daemon")
-            .env("XDG_RUNTIME_DIR", runtime.path())
-            .args(["--session", "--nofork", "--print-address"])
-            .stdout(Stdio::piped())
-            .spawn()?);
-        let stdout = bus
-            .0
-            .stdout
-            .take()
-            .ok_or_else(|| anyhow::anyhow!("no stdout"))?;
-        let mut output = String::new();
-        BufReader::new(stdout).read_line(&mut output)?;
-        let addr = output.trim();
-        ensure!(!addr.is_empty(), "private bus unavailable");
-        let connect = || zbus::blocking::connection::Builder::address(addr)?.build();
+        let bus = TestBus::start()?;
+        let connect = || bus.connect();
         let owner = connect()?;
         owner.request_name(KWIN)?;
         let other = connect()?;
