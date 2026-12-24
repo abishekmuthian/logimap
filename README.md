@@ -39,6 +39,12 @@ The Rust hardware library implements the protocol from
 - **Live editing:** save to hot-reload the daemon, preview a page's labels
   on the device, and duplicate profiles with all their pages.
 
+## What's new
+
+**SVG icon support** — Just type the name of the application in the icon field.
+
+![SVG icon support in logimap](demo/logimap-svg-icons.gif)
+
 ## Requirements
 
 * KDE Plasma 6 on Wayland
