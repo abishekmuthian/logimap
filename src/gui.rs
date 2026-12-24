@@ -633,7 +633,13 @@ impl Editor {
     }
 }
 impl Render for Editor {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let profiles_width = px(218.);
+        let tile_size = px(124.);
+        let details_width = px(305.);
+        let row_gap = rems(0.5);
+        let panel_gap = rems(1.);
+        let padding = rems(1.25);
         let panel = || {
             div()
                 .flex()
@@ -643,7 +649,7 @@ impl Render for Editor {
                 .rounded_lg()
                 .bg(cx.theme().muted)
         };
-        let row = || div().flex().items_center().gap_2();
+        let row = || div().flex().items_center().gap(row_gap);
         let info_icon = || {
             let color = cx.theme().muted_foreground;
             div()
@@ -699,7 +705,7 @@ impl Render for Editor {
                 )
         };
         let mut profiles = panel()
-            .w(px(218.))
+            .w(profiles_width)
             .child("Profiles")
             .child(
                 field_container(
@@ -761,7 +767,7 @@ impl Render for Editor {
                 line = line.child(
                     div()
                         .id(("tile", i))
-                        .size(px(124.))
+                        .size(tile_size)
                         .border_3()
                         .border_color(if self.key == i {
                             rgb(0x438eff)
@@ -841,7 +847,7 @@ impl Render for Editor {
             )
             .child(self.button("Preview on device", cx));
         let mut details = panel()
-            .w(px(305.))
+            .w(details_width)
             .child(format!("Key {}", self.key + 1))
             .child(field(0, "Title", "Text shown on the selected keypad key’s LCD."))
             .child(field(
@@ -924,7 +930,21 @@ impl Render for Editor {
                 "Installed font for icons in this profile, for example Symbols Nerd Font. \
                  Missing glyphs fall back to the other font.",
             ));
-        let header_side = || div().w(rems(7.)).flex_shrink_0();
+        let rem_size = window.rem_size();
+        let header_width = window.viewport_size().width - padding.to_pixels(rem_size) * 2.;
+        let grid_width = tile_size * 3. + EDGE_WIDTH * 2. + row_gap.to_pixels(rem_size) * 2.;
+        let panels_width =
+            profiles_width + grid_width + details_width + panel_gap.to_pixels(rem_size) * 2.;
+        let min_side_width = rems(8.5).to_pixels(rem_size);
+        let save_space = rems(4.).to_pixels(rem_size);
+        // Leave room for the centered status even when the window is much wider than the panels.
+        let max_side_width = (header_width / 2. - rems(5.).to_pixels(rem_size)).max(min_side_width);
+        let save_inset = (header_width - panels_width).clamp(px(0.), max_side_width - save_space);
+        let header_side = || {
+            div()
+                .w(min_side_width.max(save_space + save_inset))
+                .flex_shrink_0()
+        };
         div()
             .id("editor")
             .track_focus(&self.root)
@@ -955,14 +975,27 @@ impl Render for Editor {
                     .flex()
                     .flex_col()
                     .gap_4()
-                    .p_5()
+                    .p(padding)
                     .child(
                         row()
-                            .child(header_side().text_xl().child(if self.dirty {
-                                "Logimap •"
-                            } else {
-                                "Logimap"
-                            }))
+                            .child(
+                                header_side()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(div().flex_shrink_0().text_xl().child(if self.dirty {
+                                        "Logimap •"
+                                    } else {
+                                        "Logimap"
+                                    }))
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .text_ellipsis()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(concat!("v", env!("CARGO_PKG_VERSION"))),
+                                    ),
+                            )
                             .child(
                                 div()
                                     .flex_1()
@@ -974,6 +1007,7 @@ impl Render for Editor {
                             .child(
                                 header_side()
                                     .flex()
+                                    .pr(save_inset)
                                     .justify_end()
                                     .child(self.button("Save", cx)),
                             ),
@@ -981,7 +1015,7 @@ impl Render for Editor {
                     .child(
                         row()
                             .items_start()
-                            .gap_4()
+                            .gap(panel_gap)
                             .child(profiles)
                             .child(grid)
                             .child(details),
